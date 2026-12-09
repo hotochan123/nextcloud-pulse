@@ -71,8 +71,9 @@ class RoomServiceTextTest extends TestCase {
         $this->assertSame('Schulung (copy)', $this->copyTitle('Schulung'));
     }
 
-    public function testCopyWithoutTitleStaysWithoutTitle(): void {
-        $this->assertSame('', $this->copyTitle(''));
+    public function testCopyWithoutTitleIsNamedUntitledCopy(): void {
+        // In the room list the copy must be told apart from its untitled original.
+        $this->assertSame('Untitled (copy)', $this->copyTitle(''));
     }
 
     public function testLongTitleKeepsTheCompleteSuffix(): void {

@@ -263,6 +263,8 @@ class RoomApiNotFoundTest extends TestCase {
             $this->createMock(\OCA\Pulse\Service\ModerationService::class),
             $this->createMock(\OCA\Pulse\Service\ThemeService::class),
             $this->createMock(\OCA\Pulse\Service\GradingSuggestionService::class),
+            $this->createMock(\OCA\Pulse\Service\QaService::class),
+            $this->createMock(\OCA\Pulse\Service\ReactionService::class),
         );
     }
 

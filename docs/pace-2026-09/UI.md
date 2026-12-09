@@ -96,8 +96,8 @@ room.pace === 'self'`; phone/projector: `data.room.pace === 'self'`).
   sequence number and has an axios `timeout`.
 - **Buttons:** exactly one filled button per view; `PulseMenu` for overflow,
   switches with a checkmark, destructive (red) items last.
-- **Vue 2:** new reactive fields go in `data()` (also in the mixin), maps only
-  via `$set`. `.vue`/`.js` are indented with tabs — structural changes via a
+- **Vue 3:** new reactive fields go in `data()` (also in the mixin); a new key
+  of a reactive object is plain assignment. `.vue`/`.js` are indented with tabs — structural changes via a
   Node script, not with an editor that loses leading tabs.
 - CSS classes are called `pace-*`, never "self": `--pulse-self*` is the magenta
   "you" colour.

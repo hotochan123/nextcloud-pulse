@@ -19,7 +19,9 @@ use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Http\TooManyRequestsResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\IRequest;
+use OCP\IUserSession;
 use OCP\Security\Bruteforce\IThrottler;
+use OCP\Security\RateLimiting\ILimiter;
 
 /**
  * Public participant page: no Nextcloud account needed. The room code in the
@@ -36,6 +38,8 @@ class PublicController extends Controller {
         private RoomMapper $roomMapper,
         private IInitialState $initialState,
         private IThrottler $throttler,
+        private IUserSession $userSession,
+        private ILimiter $limiter,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -130,8 +134,12 @@ class PublicController extends Controller {
      * (frame-ancestors open) and allowed to load office.js from Microsoft's CDN.
      * The shell itself shows no NC content, but office.js runs in this origin:
      * for a visitor who is logged in to Nextcloud (the page opened in a normal
-     * browser tab rather than in Office) that third-party script has the reach of
-     * their session. The second framing blocker,
+     * browser tab rather than in Office) that third-party script would have the
+     * reach of their session. Such a visitor therefore gets the shell without
+     * office.js (`office` = false): the code comes from ?code= or localStorage,
+     * as in any browser. Office's own webview carries no Nextcloud session
+     * (Office on the web frames the shell cross-site, so the Lax session cookie
+     * stays home). The second framing blocker,
      * X-Frame-Options, is additionally removed for this path in Traefik
      * (dynamic_conf/http.routers.pulse-embed.yml).
      */
@@ -142,33 +150,44 @@ class PublicController extends Controller {
         // registered via addScript/addStyle together with the CSP nonce. BLANK returns
         // nothing but the template content (without <head> → office.js/JS
         // would never load). embed.css hides the NC guest chrome.
+        $office = !$this->userSession->isLoggedIn();
         $response = new TemplateResponse(
             Application::APP_ID,
             'embed',
-            [],
+            ['office' => $office],
             TemplateResponse::RENDER_AS_PUBLIC,
         );
         $csp = new ContentSecurityPolicy();
         $csp->addAllowedFrameAncestorDomain('*');
-        // office.js + its dynamically loaded resources from Microsoft's CDN
-        $csp->addAllowedScriptDomain('https://appsjs.microsoft.com');
-        $csp->addAllowedScriptDomain('https://*.microsoft.com');
-        $csp->addAllowedConnectDomain('https://appsjs.microsoft.com');
-        $csp->addAllowedConnectDomain('https://*.microsoft.com');
-        $csp->addAllowedConnectDomain('https://*.office.com');
-        $csp->addAllowedImageDomain('https://appsjs.microsoft.com');
-        $csp->addAllowedImageDomain('https://*.microsoft.com');
+        if ($office) {
+            // office.js and what it loads. Under 'strict-dynamic' a browser
+            // ignores the script hosts; older ones get only the CDN, never all
+            // of *.microsoft.com.
+            $csp->addAllowedScriptDomain('https://appsjs.microsoft.com');
+            $csp->addAllowedConnectDomain('https://appsjs.microsoft.com');
+            $csp->addAllowedConnectDomain('https://*.microsoft.com');
+            $csp->addAllowedConnectDomain('https://*.office.com');
+            $csp->addAllowedImageDomain('https://appsjs.microsoft.com');
+            $csp->addAllowedImageDomain('https://*.microsoft.com');
+        }
         $response->setContentSecurityPolicy($csp);
         return $response;
     }
 
+    /**
+     * Does the code name a room? For an address blocked for unknown codes, an
+     * existing room counts as unknown once PublicVoteController::probeAllowed
+     * says so: the answer must not tell which codes exist.
+     */
     private function roomExists(string $code): bool {
         try {
             $this->roomMapper->findByCode($code);
-            return true;
         } catch (DoesNotExistException) {
             return false;
         }
+        $ip = $this->request->getRemoteAddress();
+        return !PublicVoteController::codeBlockedNow($this->throttler, $ip)
+            || PublicVoteController::probeAllowed($this->limiter, $ip, false);
     }
 
     /**

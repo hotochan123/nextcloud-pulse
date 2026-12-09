@@ -92,7 +92,7 @@ export async function themes(world) {
 		await ph.req('POST', '/vote', { pollId: qid, value: a })
 	}
 	await checked(q.code, qid)
-	await until(async () => /Sydney/.test(await desk.locator('.mod-private').innerText()), 'the quiz desk lists the answers')
+	await until(async () => /Sydney/.test(await desk.locator('.mod-work').innerText()), 'the quiz desk lists the answers')
 	expectEqual(await desk.locator('.theme-groups').count(), 0, 'the quiz desk has no "Group with AI" block')
 	expectEqual(await desk.getByRole('button', { name: 'Group with AI' }).count(), 0, 'the quiz desk has no "Group with AI" button')
 	const refused = await api('POST', '/' + q.code + '/polls/' + qid + '/group', { action: 'start' }).then(() => '', (e) => e.message)

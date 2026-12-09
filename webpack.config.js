@@ -41,4 +41,13 @@ if (cssLoaders === 0) {
 	throw new Error('webpack.config.js: no css-loader found to switch its source maps off')
 }
 
+// Vue 3 condenses whitespace by default and drops a whitespace-only text node
+// that holds a line break between two elements; the templates, written for
+// Vue 2, rely on those spaces ("Join a room Import a deck", "+ Option Time").
+const vueRule = webpackConfig.module.rules.find((rule) => String(rule.test) === String(/\.vue$/))
+if (!vueRule) {
+	throw new Error('webpack.config.js: no vue-loader rule found to keep the whitespace of the templates')
+}
+vueRule.options = { ...vueRule.options, compilerOptions: { ...(vueRule.options && vueRule.options.compilerOptions), whitespace: 'preserve' } }
+
 module.exports = webpackConfig

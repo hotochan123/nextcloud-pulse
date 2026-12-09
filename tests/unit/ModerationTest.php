@@ -12,7 +12,10 @@ use OCA\Pulse\Db\PollMapper;
 use OCA\Pulse\Db\Room;
 use OCA\Pulse\Db\Vote;
 use OCA\Pulse\Db\VoteMapper;
+use OCA\Pulse\Service\AiBusyException;
+use OCA\Pulse\Service\AnswerRules;
 use OCA\Pulse\Service\ConflictException;
+use OCA\Pulse\Service\Limits;
 use OCA\Pulse\Service\ModerationService;
 use OCA\Pulse\Service\PaceService;
 use OCA\Pulse\Service\PollNotFoundException;
@@ -22,6 +25,7 @@ use OCA\Pulse\Service\TallyService;
 use OCA\Pulse\Service\VoteService;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IL10N;
 use OCP\TaskProcessing\IManager;
@@ -55,6 +59,8 @@ class ModerationTest extends TestCase {
     /** @var list<Task> */
     private array $scheduled = [];
     private ?\Throwable $scheduleFails = null;
+    /** App config values an admin set (Limits keys), key => value. */
+    private array $limitConfig = [];
     private ModerationService $service;
 
     protected function setUp(): void {
@@ -102,7 +108,13 @@ class ModerationTest extends TestCase {
         $l10n = $this->createMock(IL10N::class);
         $l10n->method('t')->willReturnArgument(0);
 
-        $this->service = new ModerationService($pollMapper, $pace, $config, $time, $tasks, $l10n, $this->createMock(LoggerInterface::class), $this->openPolicy());
+        $appConfig = $this->createMock(IAppConfig::class);
+        $appConfig->method('getValueInt')->willReturnCallback(
+            fn (string $app, string $key, int $default = 0): int => $this->limitConfig[$key] ?? $default
+        );
+
+        $this->service = new ModerationService($pollMapper, $pace, $config, $time, $tasks, $l10n,
+            $this->createMock(LoggerInterface::class), $this->openPolicy(), new Limits($appConfig));
     }
 
     // ── Hiding (AK1, AK6) ───────────────────────────────────────────────────
@@ -529,6 +541,107 @@ class ModerationTest extends TestCase {
         $this->service->afterVote($this->room(), $this->polls[7], ['three']);
         $this->assertSame('visible', ModerationService::state($this->polls[7]->getModeration(), 'three', $this->now));
         $this->assertTrue(ModerationService::unavailable($this->polls[7]->getModeration(), $this->now));
+    }
+
+    // ── The budget of AI checks (security audit 2026-12, M1) ───────────────
+
+    public function testOnceTheBudgetIsUsedNewAnswersAreRefusedKnownOnesStillPass(): void {
+        // A script sending made-up words: each one a paid check, and a backlog
+        // that let the next answer through unchecked after ten seconds.
+        $this->prefs['ai_help.5'] = '1';
+        $this->limitConfig[Limits::AI_CHECKS_PER_MINUTE] = 2;
+        $this->addPoll(7, 'words');
+        foreach (['one', 'two'] as $word) {
+            $this->service->admit($this->room(), $this->polls[7], [$word]);
+            $this->service->afterVote($this->room(), $this->polls[7], [$word]);
+        }
+        $this->assertCount(2, $this->scheduled);
+
+        try {
+            $this->service->admit($this->room(), $this->polls[7], ['one', 'three']);
+            $this->fail('a third check in the minute');
+        } catch (AiBusyException $e) {
+            $this->assertSame('Too many new answers right now. Please try again in a moment.', $e->getMessage());
+        }
+        // Answers the check has seen or is checking cost nothing and still pass.
+        $this->service->admit($this->room(), $this->polls[7], ['one', 'TWO']);
+
+        $this->now += ModerationService::CHECK_PERIOD;
+        $this->service->admit($this->room(), $this->polls[7], ['three']);
+        $this->service->afterVote($this->room(), $this->polls[7], ['three']);
+        $this->assertCount(3, $this->scheduled);
+        $this->assertSame(['t' => $this->now, 'n' => 1], $this->polls[7]->getModeration()['checks']);
+    }
+
+    public function testTheBudgetOnlyCountsWhileAiHelpIsOn(): void {
+        $this->limitConfig[Limits::AI_CHECKS_PER_MINUTE] = 1;
+        $poll = $this->addPoll(7, 'text');
+        $poll->setModeration(['checks' => ['t' => $this->now, 'n' => 1]]);
+
+        $this->service->admit($this->room(), $poll, 'anything');
+
+        $this->prefs['ai_help.5'] = '1';
+        $this->expectException(AiBusyException::class);
+        $this->service->admit($this->room(), $poll, 'anything');
+    }
+
+    public function testARefusedVoteIsNeverWritten(): void {
+        $this->prefs['ai_help.5'] = '1';
+        $this->limitConfig[Limits::AI_CHECKS_PER_MINUTE] = 1;
+        $poll = $this->addPoll(7, 'words');
+        $poll->setModeration(['checks' => ['t' => $this->now, 'n' => 1]]);
+        $this->polls[7] = $poll;
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+        $pollMapper = $this->createMock(PollMapper::class);
+        $pollMapper->method('find')->willReturnCallback(fn (): Poll => clone $this->polls[7]);
+        $voteMapper = $this->createMock(VoteMapper::class);
+        $voteMapper->expects($this->never())->method('insert');
+        $voteMapper->expects($this->never())->method('update');
+        $votes = (new \ReflectionClass(VoteService::class))->newInstanceWithoutConstructor();
+        foreach (['pollMapper' => $pollMapper, 'voteMapper' => $voteMapper, 'l10n' => $l10n, 'moderation' => $this->service,
+            'answers' => new AnswerRules($l10n, new \OCA\Pulse\Service\QuizService())] as $name => $value) {
+            (new ReflectionProperty(VoteService::class, $name))->setValue($votes, $value);
+        }
+
+        $this->expectException(AiBusyException::class);
+        $votes->recordVote($this->room('poll', active: 7), 'tok-1', ['spam']);
+    }
+
+    public function testThePassedListIsCapped(): void {
+        $this->prefs['ai_help.5'] = '1';
+        $poll = $this->addPoll(7, 'words');
+        $poll->setModeration(['ok' => array_map('strval', range(1, ModerationService::OK_MAX))]);
+        $this->polls[7] = $poll;
+
+        $this->service->afterVote($this->room(), $poll, ['fresh']);
+        $this->scheduled[0]->setOutput(['output' => '{"flagged":[]}']);
+        $this->service->onTaskResult($this->scheduled[0], true);
+
+        $ok = $this->polls[7]->getModeration()['ok'];
+        $this->assertCount(ModerationService::OK_MAX, $ok);
+        $this->assertSame('fresh', end($ok));
+        $this->assertNotContains('1', $ok);
+        // A key that fell off is shown all the same.
+        $this->assertSame('visible', ModerationService::state($this->polls[7]->getModeration(), '1', $this->now));
+    }
+
+    public function testAStuckCheckDoesNotGrowTheWaitingList(): void {
+        $this->prefs['ai_help.5'] = '1';
+        $poll = $this->addPoll(7, 'words');
+        $old = $this->now - ModerationService::WINDOW - ModerationService::NOTICE;
+        $poll->setModeration(['pending' => ['stuck' => $old]]);
+        $this->polls[7] = $poll;
+
+        $this->service->afterVote($this->room(), $poll, ['fresh']);
+
+        $mod = $this->polls[7]->getModeration();
+        $this->assertSame(['fresh' => $this->now], $mod['pending']);
+        $this->assertSame(['stuck'], $mod['ok']);
+        // and it is not sent for a check again
+        $this->service->afterVote($this->room(), $this->polls[7], ['stuck']);
+        $this->assertCount(1, $this->scheduled);
     }
 
     public function testForeignTasksAreIgnored(): void {

@@ -5,10 +5,10 @@
 // feedback after each question). A phone (touch) plays through in its own order, right on every other
 // question, and gets the matching verdict after each answer, then its points. The desk's progress shows the
 // player finished with the right count, and its participants CSV keeps the name "=1+1" from running as a formula.
-// Its summary offers "Save in Files" like a moderated one.
+// Its summary offers "Save CSV in Files" like a moderated one.
 
 import { APP, csvRows, downloadText, expect, expectNoFormula, until } from '../lib/harness.mjs'
-import { QUIZ_QS, answer, expectEqual, pickName, press } from '../lib/flows.mjs'
+import { QUIZ_QS, answer, deckSetting, expectEqual, pickName, press } from '../lib/flows.mjs'
 
 const NAME = '=1+1'
 
@@ -17,8 +17,7 @@ export async function paced(world) {
 	const desk = await world.page('laptop', 'light', { moderator: true, label: 'desk' })
 	const phone = await world.page('phone', 'dark', { label: 'phone' })
 	await desk.goto(APP + '/room/' + code)
-	await desk.locator('.deck-head').getByRole('button', { name: 'More actions' }).click()
-	await desk.getByRole('menu').getByRole('menuitemcheckbox', { name: 'Self-paced' }).click()
+	await deckSetting(desk, 'At their own pace', { role: 'radio' })
 	await desk.getByRole('button', { name: 'Open quiz …' }).click()
 	await desk.locator('.pod-submit').click()
 	await until(() => desk.locator('.pace-run').isVisible(), 'desk shows the progress view')
@@ -59,8 +58,10 @@ export async function paced(world) {
 	expectNoFormula(rows, 'participants CSV')
 	expect(rows.some((r) => r.some((c) => c.replace(/^'/, '') === NAME)), 'participants CSV lists the player', rows.slice(0, 3))
 
-	// The self-paced summary offers "Save in Files" too.
+	// The self-paced summary offers "Save CSV in Files" too.
 	await desk.locator('.pace-top').getByRole('button', { name: 'More actions' }).click()
 	await desk.getByRole('menu').getByRole('menuitem', { name: 'Summary' }).click()
-	await until(() => desk.locator('.summary-view .files-save-btn').isVisible(), 'self-paced summary: "Save in Files" is there')
+	await desk.locator('.summary-view .sum-head').getByRole('button', { name: 'Export' }).click()
+	await until(() => desk.getByRole('menu').getByRole('menuitem', { name: 'Save CSV in Files', exact: true }).isVisible(), 'self-paced summary: "Save CSV in Files" is there')
+	await desk.keyboard.press('Escape')
 }

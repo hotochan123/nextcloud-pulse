@@ -9,14 +9,15 @@
 		     On the projector (wide) one row carries everything — badge, label and value
 		     sit INSIDE the bar (§2.4); the legend is in the meta bar. -->
 		<div v-if="results && (results.type === 'choice' || results.type === 'multi')" class="bars" :class="{ 'bars--stage': wide }">
-			<div v-if="wide" class="srows srows--stretch" :class="{ 'is-tall': tallLabels }">
-				<StageRow v-for="(row, i) in choiceRows" :key="row.id" :class="row.pal.cls"
-					:badge="row.pal.letter" :label="row.label" :tail="choiceTails[i]" :tall="tallLabels"
+			<!-- desk: the same row grammar as projector and summary, 15 px rows (D7) whose labels wrap. -->
+			<div v-if="wide || desk" class="srows" :class="wide ? ['srows--stretch', { 'is-tall': tallLabels }] : 'desk-rows'" role="list">
+				<StageRow v-for="(row, i) in choiceRows" :key="row.id" :class="row.pal.cls" :role="desk ? 'listitem' : undefined"
+					:badge="row.pal.letter" :label="row.label" :tail="choiceTails[i]" :tall="!desk && tallLabels"
 					:value="row.count + ' · ' + percent(row.count) + '%'"
 					:pct="percent(row.count)"
 					:state="choiceState(row)" :flag="choiceFlag(row)" />
 			</div>
-			<div v-for="row in (wide ? [] : choiceRows)" :key="row.id" class="bar-row" :class="[row.pal.cls, { 'is-correct': isCorrect(row.id), 'is-wrong': hasCorrect && !isCorrect(row.id), 'is-winner': !hasCorrect && isWinner(row.count) }]">
+			<div v-for="row in (wide || desk ? [] : choiceRows)" :key="row.id" class="bar-row" :class="[row.pal.cls, { 'is-correct': isCorrect(row.id), 'is-wrong': hasCorrect && !isCorrect(row.id), 'is-winner': !hasCorrect && isWinner(row.count) }]">
 				<div class="bar-head">
 					<span class="bar-label">
 						<span class="pulse-badge bar-badge">{{ row.pal.letter }}</span>
@@ -28,7 +29,7 @@
 				</div>
 				<div class="bar-track"><div class="bar-fill" :style="{ width: percent(row.count) + '%' }" /></div>
 			</div>
-			<p v-if="!wide" class="norm-note">{{ results.type === 'multi' ? t('pulse', '100% = everyone who answered · the sum can exceed 100%') : t('pulse', '100% = all votes') }}</p>
+			<p v-if="!wide && !desk" class="norm-note">{{ results.type === 'multi' ? t('pulse', '100% = everyone who answered · the sum can exceed 100%') : t('pulse', '100% = all votes') }}</p>
 		</div>
 
 		<!-- Ranking: consensus ranking. Bar = how high up on average
@@ -319,7 +320,11 @@
 			</template>
 		</div>
 
-		<p v-if="!wide && results && results.type !== 'text' && results.type !== 'words'" class="total">{{ n('pulse', '%n vote', '%n votes', total) }}</p>
+		<!-- Quiz with partial credit: how many were fully and partly right (the
+		     tally carries it only after the reveal). -->
+		<p v-if="creditText" class="credit-line" data-credit>{{ creditText }}</p>
+
+		<p v-if="!wide && !desk && results && results.type !== 'text' && results.type !== 'words'" class="total">{{ n('pulse', '%n vote', '%n votes', total) }}</p>
 		<p v-else-if="!wide && results && results.type === 'words'" class="total">{{ wordsSummary }}</p>
 
 		<!-- Quiz: why the correct answer is correct. Only delivered with the
@@ -338,6 +343,7 @@
  * code comments" in docs/DEVELOPMENT.md).
  */
 import { fmtNum, hasTallLabel, HEATMAP_THRESHOLD, wrapLabel } from '../util/format.js'
+import { creditLine } from '../util/partial-credit.js'
 import { labelTails } from '../util/stage-labels.js'
 import { axisStep, countsFit, shownAxisValues, tipLeft, tipPlace } from '../util/hist-axis.js'
 import { option, rampStep, withPalette } from '../util/palette.js'
@@ -372,6 +378,8 @@ export default {
 		// a list of bars per target — eight pairs times eight targets would be 64 bars in
 		// a 340 px column, and the order of the question would get lost in them.
 		dense: { type: Boolean, default: false },
+		// The live desk, choice/multi: rows as .desk-rows; the desk's block head carries total and norm.
+		desk: { type: Boolean, default: false },
 		// Quiz: explanation of the solution ('' = none). The server sends it only with the reveal.
 		explanation: { type: String, default: '' },
 	},
@@ -386,6 +394,10 @@ export default {
 		}
 	},
 	computed: {
+		// Partial credit: "3 right · 5 partly right – average 58 %", else ''.
+		creditText() {
+			return this.results ? creditLine(this.results.credit) : ''
+		},
 		// The row of the tapped column, while its label shows (only when the counts are left out).
 		histTipRow() {
 			if (this.histTip === null || this.histFit.counts || !this.results || this.results.type !== 'scale') return null
@@ -437,6 +449,8 @@ export default {
 		},
 		// The distinguishing ends of the choice labels (projector one-line rows keep them whole).
 		choiceTails() {
+			// desk rows wrap their whole label: no end to keep
+			if (this.desk) return this.choiceRows.map(() => '')
 			return labelTails(this.choiceRows.map((r) => r.label || ''))
 		},
 		// Is there a "correct answer" at all (quiz) -> green instead of the winner mark.
@@ -718,7 +732,7 @@ export default {
 		this.watchHist()
 		this.placeTip()
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.tipListen(false)
 		if (this.histObs) this.histObs.disconnect()
 		this.histObs = null
@@ -1190,6 +1204,14 @@ export default {
 .cloud-word { max-width: 100%; overflow-wrap: anywhere; text-align: center; font-weight: 700; color: var(--pulse-primary); transition: font-size 0.5s cubic-bezier(.22, 1, .36, 1); }
 .cloud-empty { color: var(--pulse-text-2); }
 .cloud-more { color: var(--pulse-text-2); font-size: 0.85em; font-weight: 600; }
+
+.credit-line {
+	margin: 0.7em 0 0;
+	font-weight: 700;
+	color: var(--pulse-warning);
+	overflow-wrap: anywhere;
+	flex: none;
+}
 
 .total {
 	margin-top: 0.8em;

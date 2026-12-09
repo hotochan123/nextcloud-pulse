@@ -43,23 +43,73 @@ export async function press(locator) {
 
 // ───────────────────────── moderator ─────────────────────────
 
-/** Start screen → a new room of the mode; returns its code (from the address the desk switches to). */
-export async function startRoom(page, mode) {
+/**
+ * Start screen → "New room" (or "Create your first room" on the landing of an account without rooms) → the
+ * dialog with a title and the mode; returns the code of the new room (from the address the desk switches to).
+ */
+export async function startRoom(page, mode, title = mode === 'quiz' ? 'E2E quiz' : 'E2E poll') {
 	await page.goto(APP + '/')
-	await page.getByRole('radiogroup', { name: 'Choose mode' }).getByRole('radio', { name: mode === 'quiz' ? 'Quiz' : 'Poll' }).click()
-	await page.getByRole('button', { name: mode === 'quiz' ? 'Start quiz' : 'Start poll' }).click()
+	const opener = page.locator('.rl-new, .landing-new').first()
+	await opener.waitFor()
+	await opener.click()
+	await newRoomDialog(page, mode, title)
 	await page.waitForURL(/\/room\/[A-Za-z0-9]{6}/)
 	return page.url().match(/\/room\/([A-Za-z0-9]{6})/)[1]
+}
+
+/**
+ * "Import a deck" on the start page: in ⋯ of the head of "My rooms" (F27), or the button of the landing of an
+ * account without rooms.
+ */
+export async function openDeckImport(page) {
+	const opener = page.locator('.rl-head, .landing-import').first()
+	await opener.waitFor()
+	if (await page.locator('.landing-import').count()) {
+		await page.locator('.landing-import').click()
+		return
+	}
+	await page.locator('.rl-head').getByRole('button', { name: 'More actions' }).click()
+	await page.getByRole('menuitem', { name: 'Import a deck' }).click()
+}
+
+/** Fills the open "New room" dialog (R3) and creates the room. */
+export async function newRoomDialog(page, mode, title) {
+	const dialog = page.getByRole('dialog', { name: 'New room' })
+	await dialog.waitFor()
+	await dialog.getByLabel('Title').fill(title)
+	await dialog.getByRole('radio', { name: mode === 'quiz' ? /^Quiz/ : /^Poll/ }).click()
+	await dialog.getByRole('button', { name: 'Create room' }).click()
+}
+
+/**
+ * The type grid of a new question (D10): an empty deck shows it as its empty state, otherwise "Add question at the
+ * end" opens it below the list. Returns its locator.
+ */
+export async function openTypeGrid(page) {
+	const grid = page.locator('.pulse-type-pick')
+	const opener = page.getByRole('button', { name: 'Add question at the end' })
+	await grid.or(opener).first().waitFor()
+	if (!(await grid.first().isVisible())) await opener.click()
+	await grid.first().waitFor()
+	return grid.first()
+}
+
+/** The composer's type menu "Type: … ▾" (K7): picks a type by its label. */
+export async function setComposerType(composer, label) {
+	await composer.locator('.composer-type > button').click()
+	await composer.getByRole('menuitemradio', { name: label, exact: true }).click()
 }
 
 /** Fills the composer for one question and adds it to the deck. */
 export async function composeQuestion(page, q, isQuiz) {
 	const composer = page.locator('.composer')
 	if (!(await composer.isVisible())) {
-		const first = page.getByRole('button', { name: 'Add the first question' })
-		await (await first.isVisible() ? first : page.getByRole('button', { name: '+ Add question' })).click()
+		const grid = await openTypeGrid(page)
+		await grid.locator(`.pulse-type[data-type="${q.type}"]`).click()
+		await composer.waitFor()
+	} else if (!(await composer.locator('.composer-type > button').textContent()).includes(TYPE_LABEL[q.type])) {
+		await setComposerType(composer, TYPE_LABEL[q.type])
 	}
-	await composer.getByRole('radiogroup', { name: 'Question type' }).getByRole('radio', { name: TYPE_LABEL[q.type], exact: true }).click()
 	await composer.getByPlaceholder('Your question …').fill(q.question)
 	const addRows = async (button, want) => {
 		const rows = composer.locator('.opt-row, .pair-row')
@@ -67,15 +117,15 @@ export async function composeQuestion(page, q, isQuiz) {
 	}
 	switch (q.type) {
 	case 'choice': case 'multi': case 'rank': {
-		await addRows('Option', q.options.length)
+		await addRows(q.type === 'rank' ? 'Add step' : 'Add answer', q.options.length)
 		const inputs = composer.locator('.opt-row input.pinput')
 		for (let i = 0; i < q.options.length; i++) await inputs.nth(i).fill(q.options[i])
-		if (isQuiz && q.type === 'choice') await composer.locator('.opt-correct').nth(q.correctIndex).click()
-		if (isQuiz && q.type === 'multi') for (const i of q.correctIndexes) await composer.locator('.opt-correct').nth(i).click()
+		if (isQuiz && q.type === 'choice') await composer.locator('.pulse-correct').nth(q.correctIndex).click()
+		if (isQuiz && q.type === 'multi') for (const i of q.correctIndexes) await composer.locator('.pulse-correct').nth(i).click()
 		break
 	}
 	case 'match': {
-		await addRows('Pair', q.pairs.length)
+		await addRows('Add pair', q.pairs.length)
 		for (let i = 0; i < q.pairs.length; i++) {
 			await composer.getByPlaceholder(`Item ${i + 1}`, { exact: true }).fill(q.pairs[i].left)
 			await composer.getByPlaceholder(`Belongs to ${i + 1}`, { exact: true }).fill(q.pairs[i].right)
@@ -83,7 +133,7 @@ export async function composeQuestion(page, q, isQuiz) {
 		break
 	}
 	case 'truefalse':
-		await composer.locator('.tf-pick').getByRole('button', { name: q.correctIndex === 0 ? 'True' : 'False', exact: true }).click()
+		await composer.locator('.tf-pick').getByRole('radio', { name: q.correctIndex === 0 ? 'True' : 'False', exact: true }).click()
 		break
 	case 'number':
 		await composer.getByPlaceholder('e.g. 1969').fill(String(q.target))
@@ -131,6 +181,26 @@ export async function closeJoinPanel(page) {
 export async function menu(page, item) {
 	await page.locator('.mod-top').getByRole('button', { name: 'More actions' }).click()
 	await page.getByRole('menu').getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+/**
+ * The deck's room settings: "Change" under the deck title opens the dialog "How the session runs", a click flips
+ * the switch (or picks the segment, role 'radio') named `name`, and the dialog closes again unless `keepOpen`. A
+ * confirmation the switch asks for is left to the caller.
+ */
+export async function deckSetting(page, name, { role = 'switch', keepOpen = false } = {}) {
+	const dialog = page.getByRole('dialog', { name: 'How the session runs' })
+	if (!await dialog.isVisible()) {
+		await page.locator('.pulse-settings-line').getByRole('button', { name: 'Change', exact: true }).click()
+		await dialog.waitFor()
+	}
+	await dialog.getByRole(role, { name, exact: true }).click()
+	if (!keepOpen) {
+		// a confirmation on top of it takes the Escape first: only close a dialog that has the focus again
+		await until(async () => await dialog.evaluate((el) => el.contains(document.activeElement)).catch(() => false), 'the settings dialog has the focus again', 15000)
+		await page.keyboard.press('Escape')
+		await dialog.waitFor({ state: 'hidden' })
+	}
 }
 
 // ───────────────────────── phone ─────────────────────────
@@ -291,4 +361,10 @@ export function expectEqual(actual, wanted, label) {
  */
 export async function confirmAiNotice() {
 	await appApi('POST', '/api/1.0/ai/notice')
+}
+
+/** The summary's "Export ▾" menu: open it and pick `item` ("Download CSV", "Save CSV in Files", "Export deck"). */
+export async function summaryExport(page, item) {
+	await page.locator('.summary-view .sum-head').getByRole('button', { name: 'Export' }).click()
+	await page.getByRole('menu').getByRole('menuitem', { name: item, exact: true }).click()
 }

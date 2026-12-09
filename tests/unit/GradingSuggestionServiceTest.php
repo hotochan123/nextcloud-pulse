@@ -189,9 +189,12 @@ class GradingSuggestionServiceTest extends TestCase {
         $this->assertSame('alice', $task->getUserId());
         $this->assertStringContainsString('Question: "Capital of Germany?"', $prompt);
         $this->assertStringContainsString("Expected answers:\n- \"Berlin\"", $prompt);
-        $this->assertStringContainsString("Answers to grade:\n1. \"Berlln\"\n2. \"Paris\"", $prompt, 'open answers, most frequent first');
+        // the open answers, in a new order every run (an answer cannot aim at others by number)
+        $this->assertMatchesRegularExpression('~Answers to grade:\n1\. "(Berlln|Paris)"\n2\. "(?!\1)(Berlln|Paris)"$~', $prompt);
         $this->assertStringNotContainsString("\n3. ", $prompt, 'the accepted answer is not open');
         $this->assertStringNotContainsStringIgnoringCase('secretword', $prompt);
+        // an answer that speaks to the AI cannot grade the others (security audit 2026-12, L16)
+        $this->assertStringContainsString('Judge every answer by its own text alone', $prompt);
         $this->assertStringNotContainsString('tok-', $prompt);
         $this->assertStringNotContainsString('Nick', $prompt);
     }
@@ -240,8 +243,7 @@ class GradingSuggestionServiceTest extends TestCase {
     public function testResultShowsProposalsOnOpenAnswersOnly(): void {
         $this->quiz(['Berlin', 'Berlln', 'Paris']);
         $this->service->act($this->room(), 7, 'start');
-        // order: Berlln, Paris
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
 
         $desk = $this->desk();
         $this->assertSame(['state' => 'ready', 'open' => 2], $desk['moderation']['grading']);
@@ -297,7 +299,7 @@ class GradingSuggestionServiceTest extends TestCase {
         $this->quiz(['Berlin', 'Berlln', 'Paris']);
         $before = $this->payloads();
         $this->service->act($this->room(), 7, 'start');
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
         $this->service->act($this->room(), 7, 'flip', 'Paris');
 
         $this->assertSame($before, $this->payloads(), 'no vote changed');
@@ -310,7 +312,7 @@ class GradingSuggestionServiceTest extends TestCase {
     public function testFlipTurnsOneProposal(): void {
         $this->quiz(['Berlln', 'Paris']);
         $this->service->act($this->room(), 7, 'start');
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
         $this->service->act($this->room(), 7, 'flip', ' paris ');
         $this->assertSame(['Berlln' => true, 'Paris' => true], $this->aiByAnswer($this->desk()));
         $this->service->act($this->room(), 7, 'flip', 'Paris');
@@ -329,8 +331,7 @@ class GradingSuggestionServiceTest extends TestCase {
     public function testAcceptGradesOpenAnswersAndKeepsHandGrades(): void {
         $this->quiz(['Berlin', 'Berlln', 'Paris', 'Rome', 'Bärlin']);
         $this->service->act($this->room(), 7, 'start');
-        // order: Berlln, Paris, Rome, Bärlin
-        $this->finish('{"correct":[1,4],"wrong":[2,3]}');
+        $this->grade(['Berlln' => true, 'Paris' => false, 'Rome' => false, 'Bärlin' => true]);
         // graded by hand meanwhile: the hand grade stays
         $this->gradeByHand('Rome', true);
         $this->service->act($this->room(), 7, 'flip', 'Paris');
@@ -353,7 +354,7 @@ class GradingSuggestionServiceTest extends TestCase {
     public function testAcceptAppliesWrongProposals(): void {
         $this->quiz(['Berlln', 'Paris']);
         $this->service->act($this->room(), 7, 'start');
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
         $this->service->act($this->room(), 7, 'accept');
         $this->assertSame(['Paris'], $this->polls[7]->getAnswerKeyArray()['rejected']);
         $d = json_decode($this->votes[7][1]->getPayload(), true);
@@ -364,7 +365,7 @@ class GradingSuggestionServiceTest extends TestCase {
     public function testSuggestionStaysOutOfTheSolutionAndSurvivesFilterAndGrading(): void {
         $this->quiz(['Berlln', 'Paris']);
         $this->service->act($this->room(), 7, 'start');
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
         $this->assertArrayNotHasKey('grading', $this->polls[7]->getAnswerKeyArray());
         $this->assertArrayNotHasKey('mod', $this->polls[7]->getAnswerKeyArray());
 
@@ -410,7 +411,7 @@ class GradingSuggestionServiceTest extends TestCase {
         $this->appValues['ai_daily_limit'] = '1';
         $this->service->act($this->room(), 7, 'start');
         $this->assertSame('2026-11-05:1', $this->userValues['alice/ai_day']);
-        $this->finish('{"correct":[1],"wrong":[2]}');
+        $this->grade(['Berlln' => true, 'Paris' => false]);
         try {
             $this->service->act($this->room(), 7, 'start');
             $this->fail('expected 429');
@@ -502,6 +503,23 @@ class GradingSuggestionServiceTest extends TestCase {
     private function gradeByHand(string $answer, bool $correct): void {
         $votes = (new ReflectionProperty(GradingSuggestionService::class, 'votes'))->getValue($this->service);
         $votes->gradeTextAnswer($this->room(), 7, $answer, $correct);
+    }
+
+    /**
+     * The AI's reply for these verdicts (answer text => right), numbered in
+     * the order this run sent the answers in: it is shuffled every run.
+     *
+     * @param array<string, bool> $verdicts
+     */
+    private function grade(array $verdicts): void {
+        $order = $this->polls[7]->getModeration()['grading']['order'];
+        $reply = ['correct' => [], 'wrong' => []];
+        foreach ($verdicts as $text => $right) {
+            $n = array_search(TallyService::normalizeText((string)$text), $order, true);
+            $this->assertNotFalse($n, "$text was sent");
+            $reply[$right ? 'correct' : 'wrong'][] = $n + 1;
+        }
+        $this->finish((string)json_encode($reply));
     }
 
     private function finish(string $output, bool $success = true): void {

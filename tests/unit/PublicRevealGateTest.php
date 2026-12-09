@@ -51,13 +51,15 @@ class PublicRevealGateTest extends TestCase {
     private array $voteCounts = [];
     /** @var array<string,Vote> own vote per token (findByPollAndToken) */
     private array $myVotes = [];
+    /** @var list<Vote> all votes of a question (findByPoll) */
+    private array $allVotes = [];
 
     protected function setUp(): void {
         $this->polls = $this->createMock(PollMapper::class);
         $this->polls->method('find')->willReturnCallback(fn (): Poll => $this->current);
 
         $votes = $this->createMock(VoteMapper::class);
-        $votes->method('findByPoll')->willReturn([]);
+        $votes->method('findByPoll')->willReturnCallback(fn (): array => $this->allVotes);
         $votes->method('findByPollAndToken')->willReturnCallback(
             fn (int $pollId, string $token): Vote => $this->myVotes[$token] ?? throw new DoesNotExistException('no vote'),
         );
@@ -521,6 +523,46 @@ class PublicRevealGateTest extends TestCase {
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
+
+    // ── Partial credit: the share and the credit only with the reveal ──────
+
+    public function testPartialCreditStaysHiddenBeforeTheReveal(): void {
+        $payload = ['value' => ['AA'], 'correct' => false, 'points' => 500, 'share' => 0.5];
+        $this->myVotes['tok-a'] = $this->vote(7, 'tok-a', $payload);
+        $this->allVotes = [$this->myVotes['tok-a']];
+        $this->current = $this->partialPoll('active');
+
+        $state = $this->service->publicState($this->room('quiz', active: 7), 'tok-a');
+
+        $this->assertFalse($state['poll']['revealed']);
+        $this->assertSame(['answered' => true, 'correct' => null, 'points' => null], $state['myResult']);
+        $this->assertNull($state['results']);
+        $this->assertArrayNotHasKey('answerKey', $state['poll']);
+        $this->assertStringNotContainsString('partial', (string)json_encode($state));
+        $this->assertStringNotContainsString('share', (string)json_encode($state));
+    }
+
+    public function testPartialCreditShowsWithTheReveal(): void {
+        $this->voteService->method('leaderboardFor')->willReturn([]);
+        $payload = ['value' => ['AA'], 'correct' => false, 'points' => 500, 'share' => 0.5];
+        $this->myVotes['tok-a'] = $this->vote(7, 'tok-a', $payload);
+        $this->allVotes = [$this->myVotes['tok-a'], $this->vote(7, 'tok-b', ['value' => ['AA', 'BB'], 'correct' => true, 'points' => 900, 'share' => 1.0])];
+        $this->current = $this->partialPoll('locked');
+
+        $state = $this->service->publicState($this->room('quiz', active: 7), 'tok-a');
+
+        $this->assertTrue($state['poll']['revealed']);
+        $this->assertSame(['answered' => true, 'correct' => false, 'points' => 500, 'share' => 0.5], $state['myResult']);
+        $this->assertSame(['full' => 1, 'partial' => 1, 'average' => 75], $state['results']['credit']);
+        $this->assertTrue($state['poll']['answerKey']['partial']);
+    }
+
+    private function partialPoll(string $status): Poll {
+        $poll = $this->poll(7, 'multi', $status, 900);
+        $poll->setCorrectOption('');
+        $poll->setAnswerKey(json_encode(['correct' => ['AA', 'BB'], 'partial' => true]));
+        return $poll;
+    }
 
     private function deck(Poll ...$polls): void {
         $this->polls->method('findByRoom')->willReturn($polls);

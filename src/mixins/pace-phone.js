@@ -17,7 +17,8 @@ import axios from '@nextcloud/axios'
 import { t } from '../util/l10n.js'
 import { showError, serverMessage } from '../toast.js'
 import { fmtDeadline } from '../util/format.js'
-import { CLOSING_SOON, canNext, paceCard, windowState } from '../util/pace.js'
+import { partlyRightText } from '../util/partial-credit.js'
+import { CLOSING_SOON, canNext, paceCard, paceNextKind, windowState } from '../util/pace.js'
 import { PHONE_TIMEOUT } from '../util/routes.js'
 
 // Remembered name per room: {nick, openedAt}. Survives a reload and a
@@ -43,9 +44,9 @@ export default {
 			paceLostDraft: false, // input present, but the window closed before sending
 			reviewState: '',      // window state when the review was opened
 			skipArmed: false,     // "Skip question" only armed 1.5 s after every new question
-			skipTimer: null,      // its timer (beforeDestroy clears it)
+			skipTimer: null,      // its timer (beforeUnmount clears it)
 			answerArmed: true,    // answer taps: after every new question only armed after ANSWER_HOLD_MS
-			answerTimer: null,    // its timer (beforeDestroy clears it)
+			answerTimer: null,    // its timer (beforeUnmount clears it)
 			paceAnnounce: '',     // announcement for screen readers (aria-live, §2.11)
 			paceFocusNext: false, // after an own transition: focus on the new heading
 		}
@@ -87,8 +88,15 @@ export default {
 		paceHold() {
 			return this.isPaced && !this.answerArmed
 		},
+		// On the last entry of the deck (question or slide); a server without
+		// `last` only knew questions.
 		paceLast() {
-			return !!this.progress && this.progress.k >= this.progress.n
+			if (!this.progress) return false
+			if ('last' in this.progress) return !!this.progress.last
+			return this.progress.k >= this.progress.n
+		},
+		paceSlide() {
+			return this.isPaced && !!this.poll && this.poll.type === 'slide'
 		},
 		// Card without a question (§2.2): '' = none, then the other branches apply.
 		paceCard() {
@@ -111,10 +119,15 @@ export default {
 				busy: this.busy,
 				nextBusy: this.nextBusy,
 				online: this.online,
+				armed: this.skipArmed,
 			})
 		},
 		nextLabel() {
-			return this.paceLast ? t('pulse', 'I’m done') : t('pulse', 'Next question')
+			switch (paceNextKind(this.paceLast, this.paceSlide)) {
+			case 'done': return t('pulse', 'I’m done')
+			case 'next': return t('pulse', 'Next')
+			}
+			return t('pulse', 'Next question')
 		},
 		// Verdict band of the submit zone (§2.5): class, icon, word — never colour alone.
 		// Neutral before the final verdict (no green flash); "At the end" already
@@ -123,6 +136,8 @@ export default {
 			switch (this.paceVerdict) {
 			case 'correct':
 				return { cls: 'is-ok', icon: 'check', text: t('pulse', 'Correct!') }
+			case 'partial':
+				return { cls: 'is-part', icon: 'check', text: partlyRightText(this.myResult && this.myResult.share) || t('pulse', 'Partly right') }
 			case 'wrong':
 				return { cls: 'is-no', icon: 'close', text: t('pulse', 'Not this time') }
 			case 'pending':
@@ -158,6 +173,8 @@ export default {
 				return t('pulse', 'You’re through!')
 			}
 			if (this.paceFinal) return t('pulse', 'Quiz finished')
+			// A slide has no number among the questions; the focused heading reads its title.
+			if (this.paceSlide) return t('pulse', 'Slide')
 			if (this.poll && this.progress) return t('pulse', 'Question {number} of {total}', { number: this.progress.k, total: this.progress.n })
 			if (!this.nickname && this.paceNotice === 'removed') return t('pulse', 'You were removed from this quiz.')
 			if (!this.nickname && this.paceNotice === 'newRound') return t('pulse', 'A new round has started — choose your name.')
@@ -221,7 +238,7 @@ export default {
 		this.paceFocusNext = false
 		this.$nextTick(this.paceFocusHeading)
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		if (this.skipTimer) clearTimeout(this.skipTimer)
 		if (this.answerTimer) clearTimeout(this.answerTimer)
 	},

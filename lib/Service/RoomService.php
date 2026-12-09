@@ -15,6 +15,7 @@ use OCA\Pulse\Db\PresenceMapper;
 use OCA\Pulse\Db\ProgressMapper;
 use OCA\Pulse\Db\Room;
 use OCA\Pulse\Db\RoomMapper;
+use OCA\Pulse\Db\ShareMapper;
 use OCA\Pulse\Db\VoteMapper;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Db\TTransactional;
@@ -34,10 +35,22 @@ class RoomService {
 
     private const MODES = ['poll', 'quiz'];
     /**
-     * Whoever's heartbeat is at most this many seconds old counts as "currently here".
-     * Public so that "online" in the progress view (PaceStateService) uses the same window.
+     * Longest poll interval of a phone in a moderated room (the idle waiting
+     * room of Participant.vue backs off to 5 s); each poll is a heartbeat.
      */
-    public const PRESENCE_WINDOW = 15;
+    public const PHONE_MAX_POLL_SECONDS = 5;
+    /**
+     * A phone stays "connected" for this many poll intervals without a heartbeat,
+     * so that the number does not jump when a single poll is late.
+     */
+    public const PRESENCE_GRACE_POLLS = 3;
+    /**
+     * Whoever's heartbeat is at most this many seconds old counts as "currently here"
+     * (the `present` field: the desk header, its projector preview and the projector
+     * read this one number). Public so that "online" in the progress view
+     * (PaceStateService) uses the same window.
+     */
+    public const PRESENCE_WINDOW = self::PHONE_MAX_POLL_SECONDS * self::PRESENCE_GRACE_POLLS;
     /**
      * Retention: participant heartbeats keep a room alive only while its
      * owner has shown up there within this many days (lastActivity).
@@ -62,12 +75,28 @@ class RoomService {
         private LoggerInterface $logger,
         // the room's switch "AI help" (an owner preference) goes with the room
         ?IConfig $config = null,
+        // audience questions: their version after a reset
+        ?QaStamp $qaStamp = null,
+        // live reactions: their version after a reset
+        ?ReactionStamp $rxStamp = null,
+        // shares with colleagues: they go with the room
+        ?ShareMapper $shareMapper = null,
+        // AI tasks with participants' answers: they go with the room
+        ?AiTaskCleanup $aiTasks = null,
     ) {
         $this->config = $config;
+        $this->qaStamp = $qaStamp;
+        $this->rxStamp = $rxStamp;
+        $this->shareMapper = $shareMapper;
+        $this->aiTasks = $aiTasks;
     }
 
     /** Not promoted: tests build the service without its constructor, then it stays null. */
     private ?IConfig $config = null;
+    private ?QaStamp $qaStamp = null;
+    private ?ReactionStamp $rxStamp = null;
+    private ?ShareMapper $shareMapper = null;
+    private ?AiTaskCleanup $aiTasks = null;
 
     // ── Rooms ───────────────────────────────────────────────────────────────
 
@@ -157,9 +186,14 @@ class RoomService {
      * once more after the copy: parallel copies each passed the first check,
      * and a copy that finds the account over the budget deletes itself.
      *
+     * $forColleague: the copy of a deck shared with $uid (ShareService). It
+     * leaves out the free-text answers the owner's participants gave and the
+     * owner marked wrong (`rejected`): they are participants' answers of the
+     * owner's rounds. The accepted answers stay, they are the solution.
+     *
      * @throws \InvalidArgumentException a cap would be exceeded
      */
-    public function duplicateRoom(Room $src, string $uid): Room {
+    public function duplicateRoom(Room $src, string $uid, bool $forColleague = false): Room {
         $polls = $this->pollMapper->findByRoom($src->getId());
         $maxPolls = $this->limits->get(Limits::POLLS_PER_ROOM);
         if (count($polls) > $maxPolls) {
@@ -176,7 +210,7 @@ class RoomService {
 
         $copy = $this->createRoom($uid, $src->getMode(), $this->copyTitle($src->titleOrEmpty()));
         try {
-            $this->fillCopy($src, $copy, $polls, $remaining);
+            $this->fillCopy($src, $copy, $polls, $remaining, $forColleague);
             if ($needed > 0 && $this->imageService->remainingBudget($uid) < 0) {
                 throw $this->imageService->budgetExceeded();
             }
@@ -196,7 +230,7 @@ class RoomService {
      *
      * @param Poll[] $polls the source room's deck
      */
-    private function fillCopy(Room $src, Room $copy, array $polls, int $remaining): void {
+    private function fillCopy(Room $src, Room $copy, array $polls, int $remaining, bool $forColleague = false): void {
         // Only write if something differs from the default — this way a moderated
         // room with the standard flow gets no extra UPDATE.
         $changed = false;
@@ -225,6 +259,13 @@ class RoomService {
             $new->setMaxWords($poll->getMaxWords());
             $new->setCorrectOption($poll->getCorrectOption());
             $new->setAnswerKey($poll->getAnswerKey());
+            if ($forColleague) {
+                $key = $new->getAnswerKeyArray();
+                $authored = DeckService::authoredKey($key);
+                if ($authored !== $key) {
+                    $new->setAnswerKey((string)json_encode($authored, JSON_UNESCAPED_UNICODE));
+                }
+            }
             // The copy is a fresh room: hidden answers belong to the old run.
             $new->setModeration([]);
             $new->setExplanation($poll->getExplanation());
@@ -243,11 +284,12 @@ class RoomService {
 
     /**
      * Title of the copy: "… (copy)". The suffix has to fit into the 80 characters,
-     * otherwise sanitizeTitle would cut it off itself.
+     * otherwise sanitizeTitle would cut it off itself. A room without a title
+     * becomes "Untitled (copy)", so that the copy is told apart in the list.
      */
     private function copyTitle(string $title): string {
         if ($title === '') {
-            return '';
+            $title = $this->l10n->t('Untitled');
         }
         $suffix = ' ' . $this->l10n->t('(copy)');
         $room = 80 - mb_strlen($suffix);
@@ -277,7 +319,8 @@ class RoomService {
      *   a rolled-back deletion leaves no question without its image.
      */
     public function deleteRoom(Room $room): void {
-        $polls = $this->atomicRetry(function () use ($room): array {
+        $questionIds = [];
+        $polls = $this->atomicRetry(function () use ($room, &$questionIds): array {
             $this->roomMapper->delete($room);
             $this->presenceMapper->deleteByRoom($room->getId());
             $this->playerMapper->deleteByRoom($room->getId());
@@ -286,13 +329,19 @@ class RoomService {
                 $this->voteMapper->deleteByPoll($poll->getId());
                 $this->pollMapper->delete($poll);
             }
+            $questionIds = array_map(static fn (Poll $p): int => $p->getId(), $this->pollMapper->findQaByRoom($room->getId()));
+            $this->deleteQuestions($room->getId());
             $this->progressMapper->deleteByRoom($room->getId());
+            $this->shareMapper?->deleteByRoom($room->getId());
             return $polls;
         }, $this->db);
         foreach ($polls as $poll) {
             $this->imageService->discard($poll);
         }
+        $this->aiTasks?->forget($room->getOwnerUid(), array_merge(array_map(static fn (Poll $p): int => $p->getId(), $polls), $questionIds), $room);
         $this->config?->deleteUserValue($room->getOwnerUid(), Application::APP_ID, ModerationService::PREF . $room->getId());
+        $this->config?->deleteUserValue($room->getOwnerUid(), Application::APP_ID, ReactionService::PREF . $room->getId());
+        $this->config?->deleteUserValue($room->getOwnerUid(), Application::APP_ID, NicknameGenerator::PREF . $room->getId());
     }
 
     /**
@@ -309,8 +358,11 @@ class RoomService {
      * self → live, `pace` is already live by the time the reset runs.
      */
     public function resetRoom(Room $room): void {
+        $pollIds = [];
         foreach ($this->pollMapper->findByRoom($room->getId()) as $poll) {
-            $this->voteMapper->deleteByPoll($poll->getId());
+            $pollIds[] = $poll->getId();
+            // The question first, then its votes: a vote written in between
+            // sees the new startedAt and takes itself back (VoteService::assertSameRun).
             $mod = $poll->getModeration() !== [];
             if ($poll->getStartedAt() !== 0 || $poll->getStatus() !== 'active' || $mod) {
                 $poll->setStartedAt(0);
@@ -319,7 +371,17 @@ class RoomService {
                 $poll->setModeration([]);
                 $this->pollMapper->update($poll);
             }
+            $this->voteMapper->deleteByPoll($poll->getId());
         }
+        // Audience questions belong to the run that is gone as well.
+        if ($this->aiTasks !== null) {
+            foreach ($this->pollMapper->findQaByRoom($room->getId()) as $question) {
+                $pollIds[] = $question->getId();
+            }
+        }
+        $this->deleteQuestions($room->getId());
+        // So do the AI tasks that hold its answers (not the deck's AI draft or summary).
+        $this->aiTasks?->forget($room->getOwnerUid(), $pollIds);
         $this->presenceMapper->deleteByRoom($room->getId());
         $this->playerMapper->deleteByRoom($room->getId());
         $this->progressMapper->deleteByRoom($room->getId());
@@ -344,6 +406,27 @@ class RoomService {
         }
         if ($changed) {
             $this->roomMapper->update($room);
+        }
+    }
+
+    /** Delete the room's audience questions (QaService) and live reactions (ReactionService) with their votes. */
+    private function deleteQuestions(int $roomId): void {
+        $questions = $this->pollMapper->findQaByRoom($roomId);
+        foreach ($questions as $poll) {
+            $this->voteMapper->deleteByPoll($poll->getId());
+            $this->pollMapper->delete($poll);
+        }
+        if ($questions !== []) {
+            $this->qaStamp?->changed($roomId);
+        }
+        // The live reactions (ReactionService) belong to the run as well.
+        $reactions = $this->pollMapper->findRx($roomId);
+        foreach ($reactions as $poll) {
+            $this->voteMapper->deleteByPoll($poll->getId());
+            $this->pollMapper->delete($poll);
+        }
+        if ($reactions !== []) {
+            $this->rxStamp?->changed($roomId);
         }
     }
 
@@ -377,11 +460,23 @@ class RoomService {
      * End the quiz: mark the currently running question as "ended" (the cursor
      * stays). Only this state releases results + leaderboard to the participants
      * in "Reveal at the end" mode (see publicState()).
+     * An audience question on the projector comes off it (back to released):
+     * the final standings belong to the projector.
      */
     public function endQuiz(Room $room): void {
         $activeId = $room->getActivePollId();
         if ($activeId !== 0) {
             $this->pollMapper->markEnded($activeId);
+        }
+        $changed = false;
+        foreach ($this->pollMapper->findQaByRoom($room->getId()) as $poll) {
+            if ($poll->getStatus() === 'screen') {
+                $this->pollMapper->setStatus($poll->getId(), 'live');
+                $changed = true;
+            }
+        }
+        if ($changed) {
+            $this->qaStamp?->changed($room->getId());
         }
     }
 
@@ -514,6 +609,16 @@ class RoomService {
      *        presence row in this room; false = no row this time (the caller's
      *        limit per address). null = always.
      */
+    /** Has this token been active in this room (a presence row)? */
+    public function isPresent(Room $room, #[\SensitiveParameter] string $voterToken): bool {
+        try {
+            $this->presenceMapper->findByRoomAndToken($room->getId(), $voterToken);
+            return true;
+        } catch (DoesNotExistException) {
+            return false;
+        }
+    }
+
     public function heartbeat(Room $room, #[\SensitiveParameter] string $voterToken, ?\Closure $mayAdd = null): void {
         $this->presenceMapper->touch($room->getId(), $voterToken, $this->timeFactory->getTime(), $mayAdd);
     }
@@ -530,12 +635,32 @@ class RoomService {
      * self-paced rooms also the window (open, deadline, released …), otherwise
      * `window: null`.
      *
-     * @return list<array{code:string, title:string, mode:string, createdAt:int, activePollId:int, pollCount:int, pace:string, window:?array}>
+     * Each row also says honestly what the room is doing (`state`, see
+     * listState()), whether it is really running right now (`running`, see
+     * isRunning(): also true in a practice run), when phones were last in it (`lastPresentedAt`, moderated
+     * rooms), its last round (`lastRoundAt`, `lastRoundParticipants`,
+     * `hasResults`) and `lastUsedAt` for "Last used". Votes and presence come
+     * from one grouped query each over all rooms; only an open self-paced room
+     * costs three more ("Open · x of y finished": `players`, `finished`).
+     *
+     * @return list<array<string, mixed>>
      */
     public function listRooms(string $uid): array {
-        return array_map(function (Room $room): array {
+        $rooms = $this->roomMapper->findByOwner($uid);
+        $ids = array_map(static fn (Room $r): int => $r->getId(), $rooms);
+        $shares = $rooms === [] ? [] : ($this->shareMapper?->countByRooms($ids) ?? []);
+        $rounds = $rooms === [] ? [] : $this->voteMapper->lastRoundsByRooms($ids);
+        $seen = $rooms === [] ? [] : $this->presenceMapper->lastSeenByRooms($ids);
+        $now = $this->timeFactory->getTime();
+        return array_map(function (Room $room) use ($shares, $rounds, $seen, $now): array {
             $pollCount = $this->pollMapper->countByRoom($room->getId());
-            return [
+            $self = PaceService::isSelf($room);
+            $window = $self ? PaceService::windowView($room, $now, $pollCount) : null;
+            $round = $rounds[$room->getId()] ?? null;
+            $lastSeen = $seen[$room->getId()] ?? 0;
+            $presented = !$self && $lastSeen > 0 ? $lastSeen : null;
+            $state = self::listState($self, (bool)$room->getPractice(), $room->getActivePollId(), $window['state'] ?? '', $lastSeen, $now);
+            $row = [
                 'code' => $room->getCode(),
                 'title' => $room->titleOrEmpty(),
                 'mode' => $room->getMode(),
@@ -543,10 +668,95 @@ class RoomService {
                 'activePollId' => $room->getActivePollId(),
                 'pollCount' => $pollCount,
                 'pace' => $room->getPace(),
-                'window' => PaceService::isSelf($room)
-                    ? PaceService::windowView($room, $this->timeFactory->getTime(), $pollCount)
-                    : null,
+                'window' => $window,
+                'shareCount' => $shares[$room->getId()] ?? 0,
+                'state' => $state,
+                'running' => self::isRunning($self, $room->getActivePollId(), $lastSeen, $now),
+                'lastPresentedAt' => $presented,
+                'lastRoundAt' => $round['at'] ?? null,
+                'lastRoundParticipants' => $round['participants'] ?? null,
+                'hasResults' => $round !== null,
+                'lastUsedAt' => max($room->getCreatedAt(), $room->getTouchedAt(), $presented ?? 0, $round['at'] ?? 0),
             ];
-        }, $this->roomMapper->findByOwner($uid));
+            if ($state === self::LIST_OPEN) {
+                $row += $this->openCounts($room, $now);
+            }
+            return $row;
+        }, $rooms);
+    }
+
+    public const LIST_LIVE = 'live';
+    public const LIST_OPEN = 'open';
+    public const LIST_PRACTICE = 'practice';
+    public const LIST_IDLE = 'idle';
+    /** A moderated room counts as live while a phone was there within this many seconds. */
+    public const LIVE_WINDOW = 600;
+
+    /**
+     * Whether a moderated room is really running right now: a question (or
+     * slide) on the projector and a phone heartbeat within LIVE_WINDOW
+     * seconds. The rule of `live`; the room list also sends it as `running`,
+     * so a practice run can say "Practice run · running". Self-paced rooms
+     * never run in this sense.
+     */
+    public static function isRunning(bool $selfPaced, int $activePollId, int $lastSeen, int $now): bool {
+        return !$selfPaced && $activePollId > 0 && $lastSeen > 0 && $lastSeen >= $now - self::LIVE_WINDOW;
+    }
+
+    /**
+     * The room list's state of a room, first match wins:
+     * - `practice`: a practice run (its votes do not count, so it is no "live"
+     *   round even with phones in it);
+     * - `live`: moderated, a question (or slide) on the projector, and a phone
+     *   showed a heartbeat within LIVE_WINDOW seconds — the cursor alone stays
+     *   set after a talk and said "Running" for days;
+     * - `open`: self-paced with its window open;
+     * - `idle`: anything else.
+     */
+    public static function listState(bool $selfPaced, bool $practice, int $activePollId, string $windowState, int $lastSeen, int $now): string {
+        if ($practice) {
+            return self::LIST_PRACTICE;
+        }
+        if (self::isRunning($selfPaced, $activePollId, $lastSeen, $now)) {
+            return self::LIST_LIVE;
+        }
+        if ($selfPaced && $windowState === PaceService::STATE_OPEN) {
+            return self::LIST_OPEN;
+        }
+        return self::LIST_IDLE;
+    }
+
+    /**
+     * "Open · x of y finished" of an open self-paced room: the players who
+     * joined, and how many of them are through (PaceService::isFinished, the
+     * definition of the progress view). Three queries, open rooms only.
+     *
+     * @return array{players:int, finished:int}
+     */
+    private function openCounts(Room $room, int $now): array {
+        $order = PaceService::order($room);
+        $state = PaceService::deriveState($room, $now);
+        $rows = [];
+        foreach ($this->progressMapper->findByRoom($room->getId()) as $row) {
+            $rows[$row->getVoterToken()][] = $row;
+        }
+        $lastId = $order === [] ? 0 : $order[count($order) - 1];
+        $answeredLast = [];
+        if ($lastId > 0) {
+            foreach ($this->voteMapper->findByPolls([$lastId]) as $vote) {
+                $answeredLast[$vote->getVoterToken()] = true;
+            }
+        }
+        $players = 0;
+        $finished = 0;
+        foreach ($this->playerMapper->findByRoom($room->getId()) as $player) {
+            $t = $player->getVoterToken();
+            $players++;
+            $lastQ = PaceService::lastQuestionRow($rows[$t] ?? [], $order);
+            if (PaceService::isFinished($lastQ, $lastQ !== null && isset($answeredLast[$t]), $state)) {
+                $finished++;
+            }
+        }
+        return ['players' => $players, 'finished' => $finished];
     }
 }

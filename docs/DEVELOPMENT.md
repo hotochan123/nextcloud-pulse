@@ -47,20 +47,23 @@ rest of Pulse, this was written by AI coding agents (see
 
 ```
 lib/Controller/   PageController (moderator SPA), RoomApiController (moderator API),
+                  ShareApiController (sharing a deck: the owner's shares, the colleague's deck),
                   PublicController (participant pages), PublicVoteController (public API),
                   AddinController (PowerPoint add-in manifest)
-lib/Db/           Room, Poll, Vote, Player, Presence, Progress + QBMapper
+lib/Db/           Room, Poll, Vote, Player, Presence, Progress, Share + QBMapper
 lib/Service/      RoomService (rooms), DeckService (questions), VoteService (votes),
                   StateService (read views + CSV), TallyService (tallying),
                   AnswerRules (per-type answer checks + grading), QuizService (points),
                   PollImageService (images), DemoService, CodeGenerator,
                   PaceService + PaceStateService (self-paced quiz: window, read views),
-                  PublicPayload (capped public views), Limits (caps per account)
+                  PublicPayload (capped public views), Limits (caps per account),
+                  ShareService (decks shared with colleagues: rights, access, their view)
 lib/SetupCheck/   EmbedFraming (setup check for the PowerPoint embed)
 lib/BackgroundJob/ CleanupStaleRoomsJob (deletes rooms unused for 30 days, rooms of deleted
                   accounts and question images nothing refers to)
-lib/Listener/     UserDeletedListener (a deleted account takes its rooms with it)
-lib/Migration/    Schema (pulse_rooms, pulse_polls, pulse_votes, … pulse_progress)
+lib/Listener/     UserDeletedListener (a deleted account takes its rooms and the shares to it with it),
+                  GroupDeletedListener (a deleted group takes the shares to it)
+lib/Migration/    Schema (pulse_rooms, pulse_polls, pulse_votes, … pulse_progress, pulse_shares)
 src/              Moderator.vue (control desk), Participant.vue (phone), Screen.vue (projector),
                   components/StageRow.vue (stage row model), ResultsView.vue,
                   self-paced: components/Pace*.vue (moderator), StageRace.vue (projector),
@@ -147,12 +150,21 @@ a hard-wired decimal comma would be a different number in an English interface.
 ## Data model
 
 ```
-Poll  = { id, type, question, options, answerKey, explanation, maxWords, timeLimit, image, status }
+Poll  = { id, type, question, options, answerKey, explanation, maxWords, timeLimit, image, status,
+          version, updatedBy, updatedAt }
+
+# version/updatedBy/updatedAt: the edit stamp. Every save of the composer counts
+# version up (PollMapper::updateAtVersion: UPDATE … WHERE version = ? and the content
+# in one transaction);
+# a save sending an older version gets 409 with the current question, who saved
+# it (display name), when, and the differing field groups (DeckService::EDIT_FIELDS).
+# Owner and colleague views only; a deleted account is cleared from updatedBy.
 
 # options holds something different per type (JSON in one column):
 choice/multi/rank/truefalse -> [{id,label}, …]
 scale                       -> {mode, min, max, aspects|axisX/axisY, …}   -> getScaleConfig()
 match                       -> {items:[{id,label}], targets:[{id,label}]} -> getMatchConfig()
+slide                       -> {text}  (question = heading; no answers, no votes) -> getSlideText()
 
 # answerKey is the quiz solution (never sent to participants before the reveal):
 multi {correct:[id]} · rank {order:[id]} · match {map:{itemId:targetId}}
@@ -167,6 +179,28 @@ Vote  = { value: "<optionId>" }                  # choice/truefalse
 Vote  = { value: ["word", "word"] }              # words (lower-cased when tallying)
 Vote  = { value: ["id","id"] }                   # rank (complete permutation)
 Vote  = { value: {"<itemId>": "<targetId>"} }    # match (every row assigned)
+
+# Audience questions (QaService) live in the same two tables without being part
+# of the deck: a Poll row of type "qa" (PollMapper::QA_TYPE; every deck query of
+# PollMapper leaves it out, only findQa/findQaByRoom read it)
+Poll  = { type: "qa", question: "<text>", status: new|live|screen|answered|hidden,
+          options: {name, ai: ""|pending|held|ok, task, unavailable} }
+Vote  = { value: "ask" }   # the author (unique index: no vote for your own)
+Vote  = { value: "up" }    # one upvote per phone
+
+# Live reactions (ReactionService) likewise: one Poll row per room of type "rx"
+# (PollMapper::RX_TYPE, left out of every deck query, only findRx reads it) and
+# one Vote row per phone, changed by compare-and-set (VoteMapper::updatePayloadIf)
+Poll  = { type: "rx", question: "reactions", status: "rx" }
+Vote  = { c: {heart: n, …}, p: ["heart", …], w: <start of the rate window>, n: <taps in it> }
+# p = the kinds the phone has pressed (the desk counts these), c = how often it
+# switched each on (never down; the projector rises on it); a row without p
+# has every kind of c pressed
+
+# A room shared with colleagues (ShareService): one row per room and target in
+# pulse_shares, unique per (room, type, target); a colleague reaches the room
+# by its id under /api/1.0/shared/{id}, never by its code
+Share = { roomId, shareType: 0 user | 1 group, shareWith: "<uid or gid>", permission: use|edit }
 ```
 
 ## Tests
@@ -176,16 +210,32 @@ tests/run.sh          # PHPUnit inside the Nextcloud container (see tests/README
 npm run l10n:check    # translation coverage, exit 1 on gaps
 TZ=Europe/Berlin node dev/unit/pace.test.mjs   # self-paced rules (deadlines, phone cards, polling rate)
 node dev/unit/format.test.mjs                  # shared formatting helpers (tall labels, "x min ago")
+node dev/unit/desk-feed.test.mjs               # desk → projector preview: one "N here" and countdown, messages accepted only from the desk
+node dev/unit/desk-bar.test.mjs                # desk while presenting: time pill m:ss, sentence of the main button, counter, connection state
+node dev/unit/tasks.test.mjs                   # desk task bar: what waits (grade, AI suggestions, held back, audience questions), no new scrollIntoView
+node dev/unit/room-settings.test.mjs           # deck settings: which apply per room, their words in the line, locks of a self-paced quiz
+TZ=Europe/Berlin node dev/unit/edit-conflict.test.mjs  # composer edit conflict: who (or "Someone"), the time or date, the differing fields in words
+TZ=Europe/Berlin node dev/unit/room-list.test.mjs  # "My rooms" rows: Today/Yesterday/date of "Last used", the state in words, "Last round"
+node dev/unit/deck-rows.test.mjs               # deck rows: delete with Undo (waiting, timer, pause, on leaving), Insert below, the meta line
+node dev/unit/rank-groups.test.mjs             # desk leaderboard: a tie as one group per rank, cut after whole groups
+node dev/unit/summary-overview.test.mjs        # summary: first place with ties, most chosen, answers to grade, share of full marks or "–"
 node dev/unit/question-types.test.mjs          # composer contract per question type, deck labels, loss texts
+node dev/unit/partial-credit.test.mjs          # partial credit: "Partly right – 60 %" and the credit line from the server's share
 node dev/unit/routes.test.mjs                  # Vue frontend URLs and their call sites, checked against appinfo/routes.php
 node dev/unit/composer-limits.test.mjs         # composer maxlength/min/max, checked against what DeckService keeps
+node dev/unit/composer-fields.test.mjs         # composer: the time option of an imported time limit, the question length limit
 node dev/unit/wordcloud.test.mjs               # projector word-cloud layout (long words fit), phone word length vs. server
 node dev/unit/moderation.test.mjs              # filter before the projector: buttons per answer state on the desk
 node dev/unit/ai-draft.test.mjs                # AI quiz draft: drafted questions become the same request a hand-made one sends
+node dev/unit/deck-file.test.mjs               # deck file import: which preview questions are ticked and sent, the request body, the download name, the template formats, Moodle categories (groups, their tick) and the export formats
 node dev/unit/stress-sweep.test.mjs            # stress catalog of the browser tests (every case of STRESS.md) and the projector size sweep
 node dev/unit/question-fit.test.mjs            # projector: a long question shrinks in 8 % steps to 14 px, takes at most 40 % of its frame
 node dev/unit/stage-labels.test.mjs            # projector labels: distinguishing ends of one-line options, radar names list when they collide
+node dev/unit/qa.test.mjs                      # audience questions: type size step on the projector, the desk's groups
+node dev/unit/reactions.test.mjs               # live reactions: the same kinds as the server, what rises on the projector per update, which desk hints show
 node dev/unit/hist-axis.test.mjs              # narrow scale histogram: thinned axis numbers, counts that fit their columns, tapped-column label
+node dev/unit/nicknames.test.mjs              # generated nicknames on the phone: list language, three different names, "Roll again"
+node dev/unit/knorke.test.mjs                 # "To Knorke board": which answers go, ×n notes, frame place and grid, z keys and ids Knorke accepts, batches; "Mind map to Knorke": branches and leaves, Knorke's mind map check, limits, box and place
 dev/sim/run.sh        # HTTP simulation of complete runs against the running instance (dev/sim/README.md)
 DB=all dev/it/run.sh  # the same simulation on throwaway instances with all four databases (dev/it/README.md)
 dev/sim/load-check.sh # load run (60 phones, self-paced race) on a throwaway Nextcloud; exit 1 on 5xx or p95 /state >= 300 ms

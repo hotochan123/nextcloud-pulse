@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs'
 import {
 	DEADLINE_MIN, DEADLINE_MAX, DEADLINE_SLACK, CLOSING_SOON, STOP_LEAD,
 	isPacedRoom, windowState, stopDeadline, toLocalInput, fromLocalInput, defaultDeadline,
-	deadlineInRange, deadlineInputRange, deadlinePresets, splitDuration, raceRows, paceCard, canNext, phoneDelay, progressDelay, progressCounts,
+	deadlineInRange, deadlineInputRange, deadlinePresets, splitDuration, raceRows, paceCard, canNext, paceNextKind, phoneDelay, progressDelay, progressCounts,
 	RACE_BOARD_ROWS, RACE_BOARD_MIN, trimRaceBoard, RACE_ROWS_MIN, fitRaceRows,
 } from '../../src/util/pace.js'
 
@@ -619,6 +619,27 @@ test('fitRaceRows: nothing to gain -> the rows stay', () => {
 	assert.equal(fitRaceRows({ perCol: 8, overflow: 40, excess: 0, pitch: 0 }), 8)
 	assert.equal(fitRaceRows({ perCol: 3, overflow: 90, excess: 0, pitch: 37 }), 3)
 	assert.equal(fitRaceRows({ perCol: undefined, overflow: NaN, excess: NaN, pitch: NaN }), 0)
+})
+
+test('Folie im eigenen Tempo: sofort weiter, keine Karte statt der Folie, Knopf „Next“ / „I’m done“', () => {
+	const slide = { id: 9, type: 'slide', timeLimit: 0 }
+	const p = { k: 2, n: 2, started: true, finished: false, timeUp: false, last: false }
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: false, progress: p, poll: slide, voted: false, myResult: null }), true)
+	// even with a stale timeLimit on the slide and no timeUp
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: false, progress: p, poll: { ...slide, timeLimit: 30 }, voted: false, myResult: null }), true)
+	assert.equal(canNext({ isPaced: true, online: false, busy: false, nextBusy: false, progress: p, poll: slide, voted: false, myResult: null }), false)
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: true, progress: p, poll: slide, voted: false, myResult: null }), false)
+	// double-tap guard: right after the new entry the slide's "Next" is not armed yet
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: false, progress: p, poll: slide, voted: false, myResult: null, armed: false }), false)
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: false, progress: p, poll: slide, voted: false, myResult: null, armed: true }), true)
+	// questions keep their own rules (the guard is the skip button's)
+	assert.equal(canNext({ isPaced: true, online: true, busy: false, nextBusy: false, progress: p, poll: { id: 3, timeLimit: 0 }, voted: false, myResult: null, armed: false }), true)
+	// a trailing slide after the last question: finished, but the open slide still shows
+	assert.equal(paceCard({ isPaced: true, poll: slide, nickname: 'Anna', state: 'open', progress: { ...p, finished: true, last: true }, paceFinal: false }), '')
+	assert.equal(paceNextKind(false, true), 'next')
+	assert.equal(paceNextKind(true, true), 'done')
+	assert.equal(paceNextKind(true, false), 'done')
+	assert.equal(paceNextKind(false, false), 'nextQuestion')
 })
 
 console.log(`\n==== pace.js: ${passed} ok / ${failures.length} fehlgeschlagen ====`)

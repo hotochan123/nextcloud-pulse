@@ -9,6 +9,7 @@ namespace OCA\Pulse\Listener;
 
 use OCA\Pulse\Service\GradingSuggestionService;
 use OCA\Pulse\Service\ModerationService;
+use OCA\Pulse\Service\QaService;
 use OCA\Pulse\Service\ThemeService;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
@@ -20,7 +21,8 @@ use Psr\Log\LoggerInterface;
  * Result of an AI check of answers (ModerationService::afterVote): flagged
  * answers are held back from the projector, the others pass. Also the
  * result of "Group with AI" (ThemeService) and of the AI grading suggestion
- * (GradingSuggestionService). Runs in the
+ * (GradingSuggestionService) and the check of audience questions
+ * (QaService). Runs in the
  * process that finished the task (usually the task processing worker), for
  * every app's task: ModerationService ignores tasks that are not Pulse's.
  * Nothing may escape from here, it would break the worker's run.
@@ -32,6 +34,7 @@ class ModerationTaskListener implements IEventListener {
         private ModerationService $moderation,
         private ThemeService $themes,
         private GradingSuggestionService $grading,
+        private QaService $qa,
         private LoggerInterface $logger,
     ) {
     }
@@ -54,6 +57,11 @@ class ModerationTaskListener implements IEventListener {
             $this->grading->onTaskResult($event->getTask(), $event instanceof TaskSuccessfulEvent);
         } catch (\Throwable $e) {
             $this->logger->warning('Pulse: could not apply the AI grading suggestion', ['exception' => $e]);
+        }
+        try {
+            $this->qa->onTaskResult($event->getTask(), $event instanceof TaskSuccessfulEvent);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Pulse: could not apply the AI check of an audience question', ['exception' => $e]);
         }
     }
 }

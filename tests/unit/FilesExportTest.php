@@ -138,6 +138,29 @@ class FilesExportTest extends TestCase {
         $this->assertSame(0, $this->foldersCreated);
     }
 
+
+    // ── Deck file ──────────────────────────────────────────────────────────
+
+    public function testDeckIsSavedAsPulseFileWithTheSameNameRules(): void {
+        $this->nonExisting = 'Quiz – Deck 2026-11-06 (2).pulse';
+
+        $result = $this->service()->saveDeck($this->room, 'alice', 'PK…');
+
+        $this->assertSame(['Quiz – Deck 2026-11-06.pulse'], $this->asked);
+        $this->assertSame([['Quiz – Deck 2026-11-06 (2).pulse', 'PK…']], $this->written);
+        $this->assertSame('/Pulse/Quiz – Deck 2026-11-06 (2).pulse', $result['path']);
+    }
+
+    public function testDeckNameWithoutTitleFallsBackToCodeOrDeckForAColleague(): void {
+        $this->room->setTitle('../');
+        $this->assertSame('ABCDEF – Deck 2026-11-06.pulse', $this->service()->deckFileName($this->room));
+        $this->assertSame('Deck 2026-11-06.pulse', $this->service()->deckFileName($this->room, false));
+        $this->assertSame('Moodle 2026-11-06.xml', $this->service()->deckFileName($this->room, false, 'moodle'));
+        $this->room->setTitle('Quiz');
+        $this->assertSame('Quiz – Deck 2026-11-06.pulse', $this->service()->deckFileName($this->room, false));
+        $this->assertSame('Quiz – Moodle 2026-11-06.xml', $this->service()->deckFileName($this->room, false, 'moodle'));
+    }
+
     // ── Name ───────────────────────────────────────────────────────────────
 
     public function testNameClashGetsANumberAndNothingIsOverwritten(): void {

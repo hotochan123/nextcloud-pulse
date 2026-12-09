@@ -37,7 +37,7 @@ use OCP\TaskProcessing\ISynchronousProvider;
  *
  * The AI summary (Pulse's AiSummaryService::prompt, between the results
  * markers): three key points per question, the last one "Seen: …" with the
- * answers that went out.
+ * answers that went out; an answer containing "failsummary" makes the task fail.
  */
 class FakeProvider implements ISynchronousProvider {
     public function getId(): string {
@@ -219,17 +219,29 @@ class FakeProvider implements ISynchronousProvider {
     /**
      * The summary's key points: per question three points, the last one
      * echoing the answers it got (so a test sees what went out), tagged with a
-     * fresh run number so that "Try again" gives a different text.
+     * fresh run tag (letters: a number Pulse did not send would drop the
+     * point) so that "Try again" gives a different text. A question whose
+     * answers contain "badnumbers" gets only points with a made-up number,
+     * which Pulse drops.
      */
     private function summary(string $material): array {
-        $run = random_int(1000, 9999);
+        if (str_contains(strtolower($material), 'failsummary')) {
+            throw new \RuntimeException('fake provider: asked to fail the summary');
+        }
+        $run = '';
+        for ($i = 0; $i < 6; $i++) {
+            $run .= chr(random_int(97, 122));
+        }
+        $points = static fn (int $n, array $seen): array => str_contains(strtolower(implode(' ', $seen)), 'badnumbers')
+            ? ["Made up: 98765 people (run {$run})", 'Also made up: 4321 votes']
+            : ["Point A of question {$n} (run {$run})", "Point B of question {$n}", 'Seen: ' . implode(', ', $seen)];
         $out = [];
         $n = 0;
         $seen = [];
         foreach (explode("\n", $material) as $line) {
             if (preg_match('/^Question (\d+): /', $line, $m) === 1) {
                 if ($n > 0) {
-                    $out[] = ['n' => $n, 'points' => ["Point A of question {$n} (run {$run})", "Point B of question {$n}", 'Seen: ' . implode(', ', $seen)]];
+                    $out[] = ['n' => $n, 'points' => $points($n, $seen)];
                 }
                 $n = (int)$m[1];
                 $seen = [];
@@ -238,7 +250,7 @@ class FakeProvider implements ISynchronousProvider {
             }
         }
         if ($n > 0) {
-            $out[] = ['n' => $n, 'points' => ["Point A of question {$n} (run {$run})", "Point B of question {$n}", 'Seen: ' . implode(', ', $seen)]];
+            $out[] = ['n' => $n, 'points' => $points($n, $seen)];
         }
         return ['output' => json_encode(['questions' => $out], JSON_UNESCAPED_UNICODE)];
     }

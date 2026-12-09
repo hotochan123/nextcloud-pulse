@@ -10,9 +10,10 @@
 
 import { randomBytes } from 'node:crypto'
 import { APP, URL_BASE, USER, PASS, appApi, expect, expectLayout, until } from '../lib/harness.mjs'
-import { expectEqual, startRoom } from '../lib/flows.mjs'
+import { expectEqual, openTypeGrid, startRoom } from '../lib/flows.mjs'
 
-const AI_BUTTON = { name: 'Draft questions with AI' }
+const AI_BUTTON = { name: 'Draft with AI', exact: true }
+const AI_DIALOG = { name: 'Draft questions with AI' }
 const NOTICE = { name: 'Before you use AI' }
 // the note on AI quality below the switch, shown whether AI is on or off
 const QUALITY = /^AI results depend on your model\. .*Mistral Small 4 \(via Infomaniak\)/
@@ -42,21 +43,42 @@ async function loginAs(world, user, pass) {
 }
 
 async function openComposer(page) {
-	const composer = page.locator('.composer')
-	const opener = page.getByRole('button', { name: 'Add the first question' }).or(page.getByRole('button', { name: '+ Add question' }))
-	await composer.or(opener).first().waitFor()
-	if (!(await composer.isVisible())) await opener.first().click()
-	await composer.waitFor()
+	await openTypeGrid(page)
 }
 
-// The room menu's entries (deck header, or the live view's top bar).
+// The room's switches: in the deck its settings dialog ("Change" under the title), in the live view's top bar the
+// menu's check items. Names of the switches, or of the menu's entries.
 async function menuEntries(page) {
-	await page.locator('.deck-head, .mod-top').first().getByRole('button', { name: 'More actions' }).click()
+	await page.locator('.deck-head, .mod-top').first().waitFor()
+	if (await page.locator('.deck-head').isVisible()) {
+		await page.locator('.pulse-settings-line').getByRole('button', { name: 'Change', exact: true }).click()
+		const dialog = page.getByRole('dialog', { name: 'How the session runs' })
+		await dialog.getByRole('switch').first().waitFor()
+		const names = (await dialog.locator('.pulse-switch-label').allInnerTexts()).map((s) => s.trim())
+		await page.keyboard.press('Escape')
+		await dialog.waitFor({ state: 'hidden' })
+		return names
+	}
+	await page.locator('.mod-top').getByRole('button', { name: 'More actions' }).click()
 	const menu = page.getByRole('menu')
 	await menu.locator('[role^="menuitem"]').first().waitFor()
 	const names = (await menu.locator('[role^="menuitem"]').allInnerTexts()).map((s) => s.trim())
 	await page.keyboard.press('Escape')
 	return names
+}
+
+// Flips the room's switch `name` (deck: settings dialog, which stays open; live view: menu), or reads its state.
+async function roomSwitch(page, name, read = false) {
+	await page.locator('.deck-head, .mod-top').first().waitFor()
+	if (await page.locator('.deck-head').isVisible()) {
+		const dialog = page.getByRole('dialog', { name: 'How the session runs' })
+		if (!await dialog.isVisible()) await page.locator('.pulse-settings-line').getByRole('button', { name: 'Change', exact: true }).click()
+		const sw = dialog.getByRole('switch', { name, exact: true })
+		return read ? sw.getAttribute('aria-checked') : sw.click()
+	}
+	if (!await page.getByRole('menu').isVisible()) await page.locator('.mod-top').getByRole('button', { name: 'More actions' }).click()
+	const item = page.getByRole('menu').getByRole('menuitemcheckbox', { name })
+	return read ? item.getAttribute('aria-checked') : item.click()
 }
 
 export async function admin(world) {
@@ -101,8 +123,8 @@ export async function admin(world) {
 		const code = await startRoom(desk, 'quiz')
 		world.track(code)
 		await openComposer(desk)
-		expect(await desk.locator('.composer').getByRole('button', AI_BUTTON).count() === 0, 'no AI button while AI is off')
-		// "AI help" sits in the live view's menu (a reopened room opens there)
+		expect(await desk.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).count() === 0, 'no AI button while AI is off')
+		// "AI help" sits in the room's switches (deck settings or the live view's menu)
 		await desk.goto(APP + '/room/' + code)
 		const off = await menuEntries(desk)
 		expect(!off.includes('AI help'), 'no "AI help" while AI is off', off)
@@ -113,7 +135,7 @@ export async function admin(world) {
 		const code2 = await startRoom(desk, 'quiz')
 		world.track(code2)
 		await openComposer(desk)
-		await desk.locator('.composer').getByRole('button', AI_BUTTON).waitFor()
+		await desk.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).waitFor()
 		await desk.goto(APP + '/room/' + code2)
 		const on = await menuEntries(desk)
 		expect(on.includes('AI help'), '"AI help" is back', on)
@@ -124,7 +146,7 @@ export async function admin(world) {
 		const page = await loginAs(world, fresh, freshPass)
 		const freshCode = await startRoom(page, 'quiz')
 		await openComposer(page)
-		await page.locator('.composer').getByRole('button', AI_BUTTON).click()
+		await page.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).click()
 		const notice = page.getByRole('dialog', NOTICE)
 		await notice.waitFor()
 		await expectLayout(page, '.pulse-mod', 'AI notice on a tablet')
@@ -135,18 +157,18 @@ export async function admin(world) {
 		}
 		await notice.getByRole('button', { name: 'Cancel' }).click()
 		await notice.waitFor({ state: 'detached' })
-		expect(await page.getByRole('dialog', AI_BUTTON).count() === 0, '"Cancel" opens no draft')
+		expect(await page.getByRole('dialog', AI_DIALOG).count() === 0, '"Cancel" opens no draft')
 
-		await page.locator('.composer').getByRole('button', AI_BUTTON).click()
+		await page.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).click()
 		await notice.waitFor()
 		await notice.getByRole('button', { name: 'Understood' }).click()
-		const draft = page.getByRole('dialog', AI_BUTTON)
+		const draft = page.getByRole('dialog', AI_DIALOG)
 		await draft.waitFor()
 		await page.keyboard.press('Escape')
 		await draft.getByRole('button', { name: 'Cancel' }).click().catch(() => {})
 		await draft.waitFor({ state: 'detached' })
 
-		await page.locator('.composer').getByRole('button', AI_BUTTON).click()
+		await page.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).click()
 		await draft.waitFor()
 		expect(await notice.count() === 0, 'the second draft does not ask again')
 
@@ -161,12 +183,9 @@ export async function admin(world) {
 
 		// "AI help" asks no more (confirmed above)
 		await page.goto(APP + '/room/' + freshCode)
-		await page.locator('.deck-head, .mod-top').first().getByRole('button', { name: 'More actions' }).click()
-		await page.getByRole('menu').getByRole('menuitemcheckbox', { name: 'AI help' }).click()
-		if (await page.getByRole('menu').isVisible()) await page.keyboard.press('Escape')
+		await roomSwitch(page, 'AI help')
 		expect(await notice.count() === 0, '"AI help" does not ask again')
-		await page.locator('.deck-head, .mod-top').first().getByRole('button', { name: 'More actions' }).click()
-		await until(async () => (await page.getByRole('menu').getByRole('menuitemcheckbox', { name: 'AI help' }).getAttribute('aria-checked')) === 'true', '"AI help" is on without a second notice')
+		await until(async () => (await roomSwitch(page, 'AI help', true)) === 'true', '"AI help" is on without a second notice')
 		await page.keyboard.press('Escape')
 		for (const p of [settings, desk, page]) expect(p.e2eErrors.length === 0, 'no script errors on ' + p.e2eLabel, p.e2eErrors)
 	} finally {

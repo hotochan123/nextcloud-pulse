@@ -10,7 +10,8 @@
  *   - In the Office webview: the room code is stored in Office.context.document.settings
  *     (it stays in the .pptx).
  *   - In a normal browser (for testing): falls back to ?code=… or localStorage
- *     after a short timeout if no Office host answers.
+ *     after a short timeout if no Office host answers — at once, without
+ *     office.js, for a visitor signed in to Nextcloud.
  */
 (function () {
     'use strict';
@@ -254,6 +255,14 @@
         if (started) { return; }
         started = true;
         start();
+    }
+
+    // A visitor signed in to Nextcloud gets no office.js (the server says
+    // data-office="0"): a third-party script on this origin would have the
+    // reach of their session. The browser fallback below needs none.
+    if (!root || root.getAttribute('data-office') !== '1') {
+        bootOnce();
+        return;
     }
 
     // Load office.js dynamically (strict-dynamic: injected by this nonced

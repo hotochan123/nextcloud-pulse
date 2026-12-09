@@ -466,6 +466,71 @@ class PaceNextTest extends TestCase {
         $this->rooms->method('lockForUpdate')->willReturnCallback(fn (): Room => $this->room());
     }
 
+    // ── Slides on the way ──────────────────────────────────────────────────
+
+    /** Deck question 11, slide 14 (with a stored limit), question 12. */
+    private function slideRoom(): Room {
+        $slide = $this->poll(14);
+        $slide->setType('slide');
+        $this->deck = [$this->poll(11), $slide, $this->poll(12)];
+        $room = $this->room();
+        $room->setDeckOrder('[11,-14,12]');
+        return $room;
+    }
+
+    public function testLeavingAQuestionBeforeASlideStartsTheSlide(): void {
+        $room = $this->slideRoom();
+        $this->rows = [$this->row(1, 11, 0, self::NOW - 5)];
+        $this->answered = [11 => true];
+        $this->progress->expects($this->once())->method('closeIfOpen')->with(1, self::NOW)->willReturn(true);
+        $this->progress->expects($this->once())->method('start')
+            ->with(5, 14, self::TOK, 1, self::NOW)->willReturn(true);
+
+        $this->service->next($room, self::TOK, 11);
+    }
+
+    public function testASlideIsLeftAtOnceEvenWithATimerAndStartsTheNextClockNow(): void {
+        // On the slide for 2 s, its stored limit far from over, no vote: no preview lock.
+        $room = $this->slideRoom();
+        $this->rows = [
+            $this->row(1, 11, 0, self::NOW - 100, self::NOW - 2),
+            $this->row(2, 14, 1, self::NOW - 2),
+        ];
+        $this->progress->expects($this->once())->method('closeIfOpen')->with(2, self::NOW)->willReturn(true);
+        // The clock of question 12 starts with the tap on the slide, not before.
+        $this->progress->expects($this->once())->method('start')
+            ->with(5, 12, self::TOK, 2, self::NOW)->willReturn(true);
+
+        $this->service->next($room, self::TOK, 14);
+    }
+
+    public function testADoubleTapOnTheSlideDoesNotSkipTheQuestionAfterIt(): void {
+        // First tap already moved on: the open row is 12, the second tap still says after=14.
+        $room = $this->slideRoom();
+        $this->rows = [
+            $this->row(1, 11, 0, self::NOW - 100, self::NOW - 3),
+            $this->row(2, 14, 1, self::NOW - 3, self::NOW),
+            $this->row(3, 12, 2, self::NOW),
+        ];
+        $this->progress->expects($this->never())->method('closeIfOpen');
+        $this->progress->expects($this->never())->method('start');
+
+        $this->service->next($room, self::TOK, 14);
+    }
+
+    public function testARoomOpenedBeforeSlidesJoinedTheOrderRunsAsBefore(): void {
+        // Old deck_order without negative IDs, slide 14 in the deck: never reached.
+        $room = $this->slideRoom();
+        $room->setDeckOrder('[11,12]');
+        $this->rows = [$this->row(1, 11, 0, self::NOW - 5)];
+        $this->answered = [11 => true];
+        $this->progress->method('closeIfOpen')->willReturn(true);
+        $this->progress->expects($this->once())->method('start')
+            ->with(5, 12, self::TOK, 1, self::NOW)->willReturn(true);
+
+        $this->service->next($room, self::TOK, 11);
+    }
+
     private function room(): Room {
         $room = new Room();
         $room->setId(5);

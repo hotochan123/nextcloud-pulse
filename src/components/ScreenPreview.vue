@@ -65,7 +65,7 @@ export default {
 		}
 		this.fit()
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		if (this.ro) this.ro.disconnect()
 		window.removeEventListener('resize', this.fit)
 	},

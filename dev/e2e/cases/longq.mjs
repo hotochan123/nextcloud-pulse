@@ -8,7 +8,7 @@
 // and on a phone-sized desk.
 
 import { APP, expect, expectLayout, expectWholeQuestion, until } from '../lib/harness.mjs'
-import { answer, pickName, press } from '../lib/flows.mjs'
+import { answer, deckSetting, pickName, press } from '../lib/flows.mjs'
 import { Q1000 } from '../stress/catalog.mjs'
 
 const QS = [
@@ -28,8 +28,7 @@ export async function longq(world) {
 	await desk.locator('.deck-q').first().waitFor()
 	await whole(desk, '.pulse-mod', 'question list')
 
-	await desk.locator('.deck-head').getByRole('button', { name: 'More actions' }).click()
-	await desk.getByRole('menu').getByRole('menuitemcheckbox', { name: 'Self-paced' }).click()
+	await deckSetting(desk, 'At their own pace', { role: 'radio' })
 	await desk.getByRole('button', { name: 'Open quiz …' }).click()
 	await desk.locator('.pod-submit').click()
 	await until(() => desk.locator('.pace-run').isVisible(), 'desk shows the progress view')

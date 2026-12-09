@@ -8,6 +8,7 @@
 // answer. "Show" brings it back into the end view. The results CSV marks the hidden answer "(hidden)".
 
 import { APP, ApiPhone, api, csvRows, downloadText, expect, expectLayout, until } from '../lib/harness.mjs'
+import { summaryExport } from '../lib/flows.mjs'
 
 const QS = [{ type: 'text', question: 'Largest planet?', answers: ['Jupiter'], timeLimit: 60 }]
 const SECRET = 'Secretword'
@@ -48,13 +49,14 @@ export async function pacedhide(world) {
 	await desk.locator('.summary-view').waitFor()
 
 	const row = desk.locator('.summary-view .tg-row').filter({ hasText: SECRET })
-	await row.locator('.mod-ctl-btn', { hasText: 'Hide' }).click()
-	await until(() => row.locator('.mod-ctl-chip', { hasText: 'Hidden' }).isVisible(), 'the row says "Hidden"')
-	const show = row.locator('.mod-ctl-btn', { hasText: 'Show' })
+	await row.getByRole('button', { name: 'Hide: ' + SECRET }).click()
+	await until(() => row.locator('.tg-note', { hasText: 'Hidden' }).isVisible(), 'the row says "Hidden"')
+	const show = row.getByRole('button', { name: 'Show: ' + SECRET })
 	await show.waitFor()
+	expect(await show.getAttribute('aria-pressed') === 'true', '"Show" is the pressed eye of the row')
 	const box = await show.boundingBox()
 	expect(box && box.height >= 44 && box.width >= 44, '"Show" is a 44 px target', box)
-	expect(await desk.locator('.summary-view .tg-row').filter({ hasText: 'Jupiter' }).locator('.mod-ctl-btn', { hasText: 'Hide' }).isVisible(), 'the other answer can still be hidden')
+	expect(await desk.locator('.summary-view .tg-row').filter({ hasText: 'Jupiter' }).getByRole('button', { name: 'Hide: Jupiter' }).isVisible(), 'the other answer can still be hidden')
 	await expectLayout(desk, '.pulse-mod', 'self-paced results overview with a hidden answer on a tablet')
 
 	await api('POST', `/${code}/pace`, { action: 'release' })
@@ -66,13 +68,13 @@ export async function pacedhide(world) {
 
 	const [download] = await Promise.all([
 		desk.waitForEvent('download'),
-		desk.locator('.summary-view .export-btn').click(),
+		summaryExport(desk, 'Results per question (CSV)'),
 	])
 	const rows = csvRows(await downloadText(download))
 	expect(rows.some((r) => r.includes(SECRET + ' (hidden)')), 'the results CSV marks the hidden answer', rows)
 
 	await show.click()
-	await until(() => row.locator('.mod-ctl-btn', { hasText: 'Hide' }).isVisible(), 'the row offers "Hide" again')
+	await until(() => row.getByRole('button', { name: 'Hide: ' + SECRET }).isVisible(), 'the row offers "Hide" again')
 	view = await endView(ben)
 	expect(view.answers.includes(SECRET) && view.accepted.includes(SECRET), '"Show" brings the answer back into the end view', view)
 	expect(desk.e2eErrors.length === 0, 'no script errors on the desk', desk.e2eErrors)

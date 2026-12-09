@@ -38,13 +38,15 @@ export function formatCode(code) {
 
 /**
  * Remaining seconds of a time-limited poll in server time (nowSec +
- * serverSkew), never negative. Poll is the question/result object with timeLimit
- * and startedAt.
+ * serverSkew), never negative. Poll is the question/result object with the
+ * server's `questionEndsAt`; from a server without that field, timeLimit and
+ * startedAt (the same end).
  * @return {number|null} null if no time limit is set.
  */
 export function remainingSecs(poll, nowSec, serverSkew) {
 	if (!poll || !poll.timeLimit) return null
-	return Math.max(0, Math.ceil(poll.timeLimit - ((nowSec + serverSkew) - poll.startedAt)))
+	const end = Number.isFinite(poll.questionEndsAt) ? poll.questionEndsAt : poll.startedAt + poll.timeLimit
+	return Math.max(0, Math.ceil(end - (nowSec + serverSkew)))
 }
 
 /** Progress 0–100 % for the countdown bar (0 if there is no time limit). */
@@ -183,3 +185,17 @@ export function wrapLabel(text, perLine, maxLines = 2) {
  * dev/unit/format.test.mjs compares them.
  */
 export const HEATMAP_THRESHOLD = 45
+
+/**
+ * Day of a past round for the deck's card "Last round": "Sat, 05.12.2026"
+ * (weekday short and the full date, in the user's locale).
+ * @param {number} ts Unix seconds
+ * @return {string} '' without a point in time
+ */
+export function fmtRoundDay(ts) {
+	const v = Number(ts)
+	if (!isFinite(v) || v <= 0) return ''
+	return new Intl.DateTimeFormat(getCanonicalLocale(), {
+		weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric',
+	}).format(new Date(v * 1000))
+}

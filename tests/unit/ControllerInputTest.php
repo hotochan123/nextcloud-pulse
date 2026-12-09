@@ -155,6 +155,7 @@ class ControllerInputTest extends TestCase {
         return [
             'index' => ['index', [], false],
             'summary' => ['summary', $c, false],
+            'summaryOverview' => ['summaryOverview', $c, false],
             'exportCsv' => ['exportCsv', $c, false],
             'saveCsvToFiles' => ['saveCsvToFiles', $c, false],
             'create' => ['create', [], false],
@@ -184,10 +185,15 @@ class ControllerInputTest extends TestCase {
             'unlockPoll' => ['unlockPoll', $p, false],
             'moderateAnswer' => ['moderateAnswer', $p, false],
             'aiHelp' => ['aiHelp', $c, false],
+            'nicknames' => ['nicknames', $c, false],
             'groupAnswers' => ['groupAnswers', $p, false],
             'gradeSuggestion' => ['gradeSuggestion', $p, false],
             'demoSeed' => ['demoSeed', $c, false],
             'demoClear' => ['demoClear', $c, false],
+            'questions' => ['questions', $c, false],
+            'question' => ['question', $p, false],
+            'reactions' => ['reactions', $c, false],
+            'setReactions' => ['setReactions', $c, false],
         ];
     }
 
@@ -437,6 +443,11 @@ class ControllerInputTest extends TestCase {
                 'join' => ['ABCDEF'],
                 'vote' => ['ABCDEF'],
                 'next' => ['ABCDEF'],
+                'questions' => ['ABCDEF'],
+                'ask' => ['ABCDEF'],
+                'upvote' => ['ABCDEF', 7],
+                'react' => ['ABCDEF'],
+                'myReactions' => ['ABCDEF'],
             ] as $method => $args) {
                 $rows["$method, $roomKind"] = [$method, $args, $self];
             }
@@ -581,6 +592,8 @@ class ControllerInputTest extends TestCase {
             $this->createMock(\OCA\Pulse\Service\ModerationService::class),
             $this->createMock(\OCA\Pulse\Service\ThemeService::class),
             $this->createMock(\OCA\Pulse\Service\GradingSuggestionService::class),
+            $this->qa(),
+            $this->rx(),
         );
     }
 
@@ -604,7 +617,54 @@ class ControllerInputTest extends TestCase {
             $this->createMock(\OCP\IURLGenerator::class),
             $this->createMock(\OCP\IAppConfig::class),
             new \OCA\Pulse\Service\Limits($this->createMock(\OCP\IAppConfig::class)),
+            $this->qa(),
+            $this->rx(),
         );
+    }
+
+    /**
+     * A real QaService over empty mappers: hostile input runs through its
+     * own checks (clean, flags) up to the room lock, which runs its callback.
+     */
+    private function qa(): \OCA\Pulse\Service\QaService {
+        $polls = $this->createMock(\OCA\Pulse\Db\PollMapper::class);
+        $polls->method('findQaByRoom')->willReturn([]);
+        $polls->method('findQa')->willThrowException(new \OCP\AppFramework\Db\DoesNotExistException('none'));
+        $polls->method('insert')->willReturnCallback(function (\OCA\Pulse\Db\Poll $p): \OCA\Pulse\Db\Poll {
+            $p->setId(9);
+            return $p;
+        });
+        $votes = $this->createMock(\OCA\Pulse\Db\VoteMapper::class);
+        $votes->method('findByPolls')->willReturn([]);
+        $votes->method('countByPolls')->willReturn([]);
+        $pace = $this->createMock(PaceService::class);
+        $pace->method('locked')->willReturnCallback(fn (Room $r, callable $fn): mixed => $fn($r));
+        $stamp = $this->createMock(\OCA\Pulse\Service\QaStamp::class);
+        $stamp->method('stamp')->willReturn('qv');
+        return new \OCA\Pulse\Service\QaService($polls, $votes, $pace, $stamp, $this->time, $this->l10n,
+            $this->createMock(\OCP\TaskProcessing\IManager::class), $this->createMock(\Psr\Log\LoggerInterface::class));
+    }
+
+    /**
+     * A real ReactionService over empty mappers: hostile input runs through
+     * its own checks up to the room lock, which runs its callback.
+     */
+    private function rx(): \OCA\Pulse\Service\ReactionService {
+        $polls = $this->createMock(\OCA\Pulse\Db\PollMapper::class);
+        $polls->method('findRx')->willReturn([]);
+        $polls->method('insert')->willReturnCallback(function (\OCA\Pulse\Db\Poll $p): \OCA\Pulse\Db\Poll {
+            $p->setId(9);
+            return $p;
+        });
+        $votes = $this->createMock(\OCA\Pulse\Db\VoteMapper::class);
+        $votes->method('findByPollAndToken')->willThrowException(new \OCP\AppFramework\Db\DoesNotExistException('none'));
+        $votes->method('findByPolls')->willReturn([]);
+        $pace = $this->createMock(PaceService::class);
+        $pace->method('locked')->willReturnCallback(fn (Room $r, callable $fn): mixed => $fn($r));
+        $stamp = $this->createMock(\OCA\Pulse\Service\ReactionStamp::class);
+        $stamp->method('stamp')->willReturn('rv');
+        return new \OCA\Pulse\Service\ReactionService($polls, $votes, $pace, $stamp, $this->time, $this->l10n,
+            $this->createMock(\OCP\IConfig::class));
     }
 
     /** Moderated quiz (cursor, no room lock). */

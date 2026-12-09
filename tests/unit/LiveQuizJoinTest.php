@@ -14,12 +14,14 @@ use OCA\Pulse\Db\PollMapper;
 use OCA\Pulse\Db\Room;
 use OCA\Pulse\Db\Vote;
 use OCA\Pulse\Db\VoteMapper;
+use OCA\Pulse\Service\JoinLimitException;
 use OCA\Pulse\Service\PaceService;
 use OCA\Pulse\Service\RoomGoneException;
 use OCA\Pulse\Service\VoteService;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IL10N;
 use OCP\Security\RateLimiting\ILimiter;
+use OCP\Security\RateLimiting\IRateLimitExceededException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -43,8 +45,8 @@ use ReflectionProperty;
  *   deleted: a delete counts as a vote write and would change the stamp of
  *   the running question, sending every phone into a full refetch per join.
  * - At most PaceService::MAX_JOINED players (voter tokens cost nothing to
- *   make up); anyone already playing still gets back in. No count per
- *   address (a conference behind one NAT).
+ *   make up); anyone already playing still gets back in. New players count
+ *   against their address (Limits::NEW_PLAYERS_PER_ADDRESS), as self-paced.
  */
 #[CoversClass(VoteService::class)]
 class LiveQuizJoinTest extends TestCase {
@@ -66,6 +68,10 @@ class LiveQuizJoinTest extends TestCase {
     /** @var array<string, Vote[]> votes per token */
     private array $answered = [];
     private int $lockCalls = 0;
+    /** @var list<array{0: string, 1: int, 2: int, 3: string}> what reached the limiter */
+    private array $counted = [];
+    /** The address has added its NEW_PLAYERS_PER_ADDRESS. */
+    private bool $addressExhausted = false;
 
     protected function setUp(): void {
         $this->locked = $this->room();
@@ -96,7 +102,13 @@ class LiveQuizJoinTest extends TestCase {
         $l10n->method('t')->willReturnArgument(0);
 
         $limiter = $this->createMock(ILimiter::class);
-        $limiter->expects($this->never())->method($this->anything());
+        $limiter->method('registerAnonRequest')->willReturnCallback(function (string $id, int $limit, int $period, string $ip): void {
+            $this->counted[] = [$id, $limit, $period, $ip];
+            if ($this->addressExhausted) {
+                throw new class('') extends \Exception implements IRateLimitExceededException {
+                };
+            }
+        });
 
         $this->service = (new \ReflectionClass(VoteService::class))->newInstanceWithoutConstructor();
         foreach ([
@@ -156,6 +168,49 @@ class LiveQuizJoinTest extends TestCase {
 
         $this->expectException(RoomGoneException::class);
         $this->join('tok-neu', 'Cem');
+    }
+
+    // ── New players per address (security audit 2026-12, L7) ─────────────
+
+    public function testANewPlayerCountsAgainstTheirAddress(): void {
+        // One script used to fill the quiz with 600 made-up names before the class came.
+        $this->expectRegister('tok-neu', 'Cem');
+
+        $this->join('tok-neu', 'Cem', '192.0.2.1');
+
+        $this->assertSame([['pulse-player-7', PaceService::NEW_PLAYER_LIMIT, PaceService::JOIN_PERIOD, '192.0.2.1']], $this->counted);
+    }
+
+    public function testTheLimitFollowsTheAppConfig(): void {
+        $this->limitConfig[\OCA\Pulse\Service\Limits::NEW_PLAYERS_PER_ADDRESS] = 900;
+        $this->expectRegister('tok-neu', 'Cem');
+
+        $this->join('tok-neu', 'Cem', '192.0.2.1');
+
+        $this->assertSame(900, $this->counted[0][1]);
+    }
+
+    public function testAnExhaustedAddressGetsNoNewPlayer(): void {
+        $this->addressExhausted = true;
+        $this->players->expects($this->never())->method('register');
+
+        $this->expectException(JoinLimitException::class);
+        $this->join('tok-neu', 'Cem', '192.0.2.1');
+    }
+
+    public function testAKnownPlayerAndARefusedNameCostNothing(): void {
+        $this->addressExhausted = true;
+        $this->expectRegister('tok-anna', 'Anna');
+
+        $this->join('tok-anna', 'Anna', '192.0.2.1');
+        try {
+            $this->join('tok-neu', 'Ben', '192.0.2.1');
+            $this->fail('the name is taken');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertNotInstanceOf(JoinLimitException::class, $e);
+        }
+
+        $this->assertSame([], $this->counted);
     }
 
     // ── Lock joining ───────────────────────────────────────────────────────
@@ -325,8 +380,8 @@ class LiveQuizJoinTest extends TestCase {
         return array_map(fn (int $i): Player => $this->player($i, 'tok-' . $i, 'P' . $i), range(1, $count));
     }
 
-    private function join(string $token, string $nickname): Player {
-        return $this->service->quizJoin($this->room(), $token, $nickname);
+    private function join(string $token, string $nickname, ?string $address = null): Player {
+        return $this->service->quizJoin($this->room(), $token, $nickname, $address);
     }
 
     private function assertRejected(string $message, string $token, string $nickname): void {

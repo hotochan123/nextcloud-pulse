@@ -3,14 +3,43 @@
   - SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 <template>
-	<div class="pulse-lb" :class="{ 'is-animating': animate, 'is-split': split, 'is-solo': split && !listRows.length }">
+	<div class="pulse-lb" :class="{ 'is-animating': animate && !grouped, 'is-split': split, 'is-solo': split && !listRows.length, 'is-grouped': grouped }">
 		<p v-if="!rows.length" class="lb-empty">{{ t('pulse', 'No points yet.') }}</p>
+
+		<!-- The desk (D5): a tie is one row per rank — the names side by side and
+		     "3 tied" once — instead of a "shared" chip on every row. compact: the
+		     podium as three small cards, without risers, glow or entrance. -->
+		<template v-if="grouped && rows.length">
+			<section v-if="compact && podiumGroups.length" class="lb-pod">
+				<h3 class="lb-sub">{{ t('pulse', 'Podium') }}<span v-if="podiumTies" class="lb-sub-meta">{{ podiumTies }}</span></h3>
+				<!-- one card per place: a tie shares its card, the names side by side -->
+				<ol class="lb-pod-cards">
+					<li v-for="g in podiumGroups" :key="'pc' + g.rank" class="lb-pod-card">
+						<span class="medal" :class="metalCls(g.rank)">{{ g.rank }}</span>
+						<span class="lb-pod-name">{{ g.rows.slice(0, POD_NAMES).map((r) => r.nickname).join(' · ') }}<span v-if="g.rows.length > POD_NAMES" class="lb-tied"> · {{ t('pulse', '+{count} more', { count: g.rows.length - POD_NAMES }) }}</span><span v-if="g.rows.length > 1" class="lb-tied"> · {{ t('pulse', '{count} tied', { count: g.rows.length }) }}</span></span>
+						<span class="lb-score">{{ g.rows[0].score }}</span>
+					</li>
+				</ol>
+			</section>
+			<section v-if="groupedList.groups.length" class="lb-groups">
+				<h3 v-if="compact" class="lb-sub">{{ t('pulse', 'All places') }}</h3>
+				<ol class="lb-list">
+					<li v-for="g in groupedList.groups" :key="'g' + g.rank" class="lb-row lb-group">
+						<span class="lb-rank">{{ g.rank }}</span>
+						<span class="lb-name lb-group-names"><span class="lb-names">{{ g.rows.map((r) => r.nickname).join(' · ') }}</span><span v-if="g.rows.length > 1" class="lb-tied"> · {{ t('pulse', '{count} tied', { count: g.rows.length }) }}</span></span>
+						<span v-if="sameCorrect(g)" class="lb-correct">{{ t('pulse', '{count} correct', { count: g.rows[0].correct }) }}</span>
+						<span class="lb-score">{{ g.rows[0].score }}</span>
+					</li>
+				</ol>
+				<p v-if="groupedList.rest" class="lb-more">{{ t('pulse', '+{count} more', { count: groupedList.rest }) }}</p>
+			</section>
+		</template>
 
 		<!-- Final standings on the projector (§4.3): two columns. This uses the wide format,
 		     halves the height needed and brings back places 4–8, which used to be
 		     cut off by overflow:hidden (B1). The rank appears exactly
 		     once per person — on the podium or in the badge. -->
-		<template v-if="split && rows.length">
+		<template v-else-if="split && rows.length">
 			<div class="podium-stage">
 				<ol class="podium">
 					<li v-for="(p, i) in podiumCols" :key="'sp' + i" class="podium-col" :class="'c' + p.rank" :style="{ order: p.order }">
@@ -38,7 +67,7 @@
 		<!-- Podium (top 3) — real podiums with a metal accent, staggered entrance,
 		     "You" as a self ring + pill (design notes §2, not in the public repository). Visual order 2–1–3,
 		     the animation runs by rank (bronze first, winner last). -->
-		<div v-if="!split && podium && podiumCols.length" class="podium-stage">
+		<div v-if="!grouped && !split && podium && podiumCols.length" class="podium-stage">
 			<div class="podium-glow" aria-hidden="true" />
 			<ol class="podium">
 				<li v-for="(p, i) in podiumCols" :key="'p' + i" class="podium-col" :class="'c' + p.rank" :style="{ order: p.order }">
@@ -57,7 +86,7 @@
 		</div>
 
 		<!-- List (from the first rank not on the podium – or complete if there is no podium) -->
-		<ol v-if="!split" class="lb-list">
+		<ol v-if="!grouped && !split" class="lb-list">
 			<li v-for="(r, i) in listRows" :key="r.nickname + i" class="lb-row" :class="{ 'is-me': r.me }">
 				<span class="lb-rank">{{ r.rank }}</span>
 				<span class="lb-name"><span class="lb-name-txt">{{ r.nickname }}</span><span v-if="r.me" class="pulse-du lb-du">{{ t('pulse', 'You') }}</span><span v-if="r.shared" class="lb-tie">{{ t('pulse', 'shared') }}</span></span>
@@ -75,6 +104,11 @@
  * (see "References in code comments" in docs/DEVELOPMENT.md).
  */
 import StageRow from './StageRow.vue'
+import { rankGroups } from '../util/rank-groups.js'
+import { t } from '../util/l10n.js'
+
+// Names on one compact podium card; a bigger tie lists everyone under "All places".
+const POD_NAMES = 3
 
 export default {
 	name: 'Leaderboard',
@@ -94,9 +128,14 @@ export default {
 		total: { type: Number, default: 0 },
 		// … and one's own row (leaderboardMe), appended when it is not among the rows.
 		me: { type: Object, default: null },
+		// The desk (D5): one row per rank, a tie as "N tied" (Moderator only).
+		grouped: { type: Boolean, default: false },
+		// With grouped + podium: places 1–3 as small cards, the rest as "All places".
+		compact: { type: Boolean, default: false },
 	},
 	data() {
 		return {
+			POD_NAMES,
 			// One-shot switch: the entrance animation should run ONCE when it appears,
 			// not on every polling update (otherwise the podium fidgets).
 			// The CSS animations have fill-mode `both` -> the end state stays.
@@ -146,6 +185,24 @@ export default {
 			if (me && !capped.includes(me)) capped.push(me)
 			return capped.map((r) => ({ ...r, shared: this.isShared(r) }))
 		},
+		// grouped + compact: places 1–3, one card per place (a tie shares it).
+		podiumGroups() {
+			return this.compact && this.podium ? rankGroups(this.rows.filter((r) => r.rank <= 3)).groups : []
+		},
+		// "3 tied" once in the podium head, per tied place.
+		podiumTies() {
+			return this.podiumGroups
+				.filter((g) => g.rows.length > 1)
+				.map((g) => t('pulse', '{count} tied', { count: g.rows.length }))
+				.join(' · ')
+		},
+		// grouped: the groups of the list (after the podium cards), cut after whole groups.
+		groupedList() {
+			// A place whose tie does not fit its card (more than POD_NAMES) stands here in full.
+			const whole = new Set(this.podiumGroups.filter((g) => g.rows.length <= POD_NAMES).map((g) => g.rank))
+			const rest = this.rows.filter((r) => !whole.has(r.rank))
+			return rankGroups(rest, this.limit)
+		},
 		// How many people are still behind the rows shown —
 		// "+N more" in the final standings (§4.3).
 		restCount() {
@@ -158,6 +215,10 @@ export default {
 		this.$nextTick(() => requestAnimationFrame(() => { this.animate = true }))
 	},
 	methods: {
+		// "N correct" only when everyone in the group has the same count.
+		sameCorrect(g) {
+			return typeof g.rows[0].correct === 'number' && g.rows.every((r) => r.correct === g.rows[0].correct)
+		},
 		isShared(r) {
 			return typeof r.shared === 'boolean' ? r.shared : (this.sharedRanks[r.rank] || 0) > 1
 		},
@@ -195,7 +256,10 @@ export default {
    now sits on the number, the height is calculated against the stage. */
 .is-split .riser { width: 5.5em; margin-inline: auto; font-size: 1em; }
 .is-split .riser-rank { font-size: 1.6em; }
-.is-split .podium-name { font-weight: 700; }
+/* A little smaller than the rows: three columns share half the stage (≈ 4.7 em each), and at full size
+   "Peregrine" or "Hedgehog" no longer fit and broke mid-word ("Peregrin / e"). Breaking inside a word
+   (overflow-wrap above) stays the last resort for a name longer than the column. */
+.is-split .podium-name { font-weight: 700; font-size: 0.85em; }
 .is-split .podium-score { font-size: 1.2em; }
 .is-split .riser.is-gold { height: 6em; }
 .is-split .riser.is-silver { height: 4.8em; }
@@ -282,6 +346,21 @@ export default {
    in addition to the same medal number/height (colour is never the only carrier). */
 /* Narrow (a phone at 200 % zoom): the chip shrinks with an ellipsis instead of running over the next column. */
 .lb-tie { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 0.7em; font-weight: 700; padding: 0.1em 0.5em; border-radius: var(--pulse-r-pill); background: var(--pulse-fill); color: var(--pulse-text); white-space: nowrap; }
+
+/* ── The desk: groups and the compact podium (D5) ───────────────────────── */
+.lb-sub { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3em 0.75em; margin: 0 0 0.5em; font-size: 1em; }
+.lb-sub-meta { font-size: 0.85em; font-weight: 400; color: var(--pulse-text-2); }
+.lb-pod { margin-bottom: 1em; }
+.lb-pod-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5em; }
+.lb-pod-card {
+	flex: 1 1 12em; min-width: 0; display: flex; align-items: center; gap: 0.6em;
+	padding: 0.45em 0.7em; border: 1px solid var(--pulse-border); border-radius: var(--pulse-r-el);
+}
+.lb-pod-card .medal { flex: 0 0 auto; width: 1.9em; height: 1.9em; font-size: 0.9em; box-shadow: none; }
+.lb-pod-name { flex: 1 1 auto; min-width: 0; font-size: 0.85em; font-weight: 700; overflow-wrap: anywhere; }
+.lb-group-names { display: block; overflow-wrap: anywhere; }
+.lb-tied { color: var(--pulse-text-2); font-weight: 400; white-space: nowrap; }
+.lb-more { margin: 0.3em 0 0; font-size: 0.85em; color: var(--pulse-text-2); }
 
 @media (prefers-reduced-motion: reduce) {
 	.is-animating .podium-col,

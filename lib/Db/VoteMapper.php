@@ -110,6 +110,95 @@ class VoteMapper extends QBMapper {
         return $count;
     }
 
+    /**
+     * Number of rows per question for several questions in one query
+     * (audience questions: the author's row plus one per upvote).
+     * Questions without rows are missing from the result.
+     *
+     * @param list<int> $pollIds
+     * @return array<int, int> poll id => rows
+     */
+    public function countByPolls(array $pollIds): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique(array_map('intval', $pollIds))), 1000) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->select('poll_id')
+                ->selectAlias($qb->func()->count('*'), 'c')
+                ->from($this->getTableName())
+                ->where($qb->expr()->in('poll_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))
+                ->groupBy('poll_id');
+            $result = $qb->executeQuery();
+            while ($row = $result->fetch()) {
+                $out[(int)$row['poll_id']] = (int)$row['c'];
+            }
+            $result->closeCursor();
+        }
+        return $out;
+    }
+
+    /**
+     * The last round of a deck for the owner's deck view: when the newest vote
+     * on one of these questions came in, and how many distinct voters cast at
+     * least one. Demo votes (token prefix "demo:") are no round. No vote ->
+     * null. One grouped query per 1000 questions; the voters are merged in
+     * PHP so that a voter in two chunks still counts once.
+     *
+     * @param list<int> $pollIds
+     * @return array{at:int, participants:int}|null
+     */
+    public function lastRound(array $pollIds): ?array {
+        $at = 0;
+        $voters = [];
+        foreach (array_chunk(array_values(array_unique(array_map('intval', $pollIds))), 1000) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->select('voter_token')
+                ->selectAlias($qb->func()->max('created_at'), 'last')
+                ->from($this->getTableName())
+                ->where($qb->expr()->in('poll_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))
+                ->andWhere($qb->expr()->notLike('voter_token', $qb->createNamedParameter('demo:%')))
+                ->groupBy('voter_token');
+            $result = $qb->executeQuery();
+            while ($row = $result->fetch()) {
+                $voters[(string)$row['voter_token']] = true;
+                $at = max($at, (int)$row['last']);
+            }
+            $result->closeCursor();
+        }
+        return $voters === [] ? null : ['at' => $at, 'participants' => count($voters)];
+    }
+
+    /**
+     * The last round of each of several rooms, for the owner's room list: the
+     * same meaning as lastRound() (newest vote on a deck question, distinct
+     * voters, demo votes are no round), grouped by room in one query per 1000
+     * rooms instead of one per room. Audience questions and the reaction row
+     * are no round. Rooms without a vote are missing from the result.
+     *
+     * @param list<int> $roomIds
+     * @return array<int, array{at:int, participants:int}> room id => last round
+     */
+    public function lastRoundsByRooms(array $roomIds): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique(array_map('intval', $roomIds))), 1000) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->select('p.room_id')
+                ->selectAlias($qb->func()->max('v.created_at'), 'last')
+                ->selectAlias($qb->func()->count($qb->createFunction('DISTINCT ' . $qb->getColumnName('voter_token', 'v'))), 'voters')
+                ->from($this->getTableName(), 'v')
+                ->innerJoin('v', 'pulse_polls', 'p', $qb->expr()->eq('p.id', 'v.poll_id'))
+                ->where($qb->expr()->in('p.room_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))
+                ->andWhere($qb->expr()->notIn('p.type', $qb->createNamedParameter([PollMapper::QA_TYPE, PollMapper::RX_TYPE], IQueryBuilder::PARAM_STR_ARRAY)))
+                ->andWhere($qb->expr()->notLike('v.voter_token', $qb->createNamedParameter('demo:%')))
+                ->groupBy('p.room_id');
+            $result = $qb->executeQuery();
+            while ($row = $result->fetch()) {
+                $out[(int)$row['room_id']] = ['at' => (int)$row['last'], 'participants' => (int)$row['voters']];
+            }
+            $result->closeCursor();
+        }
+        return $out;
+    }
+
     // ── Change stamp (adaptive polling) ─────────────────────────────────────
 
     /**
@@ -289,6 +378,21 @@ class VoteMapper extends QBMapper {
             ->where($qb->expr()->eq('poll_id', $qb->createNamedParameter($pollId, IQueryBuilder::PARAM_INT)))
             ->andWhere($qb->expr()->eq('voter_token', $qb->createNamedParameter($voterToken)));
         return $this->findEntity($qb);
+    }
+
+    /**
+     * Compare-and-set of one row's payload: writes $new only while the row
+     * still holds $old. False = someone else wrote it in between (or it is
+     * gone); the caller reads again. For the reaction rows (ReactionService),
+     * which no tally reads, so the change stamp stays out of it.
+     */
+    public function updatePayloadIf(int $id, string $old, string $new): bool {
+        $qb = $this->db->getQueryBuilder();
+        $qb->update($this->getTableName())
+            ->set('payload', $qb->createNamedParameter($new))
+            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('payload', $qb->createNamedParameter($old)));
+        return $qb->executeStatement() === 1;
     }
 
     public function deleteByPoll(int $pollId): void {

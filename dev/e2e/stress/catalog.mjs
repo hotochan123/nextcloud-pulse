@@ -50,6 +50,8 @@ const W24 = 'W'.repeat(24)
 const BEET5 = ['Beethoven wurde in Bonn, Deutschland, geboren.', 'Sein Geburtsjahr ist 1770.', 'Er verlor im Alter sein Gehör.', 'Beethoven komponierte hauptsächlich Opern.', 'Seine bekannteste Symphonie ist die "Pastorale".']
 const SAME120 = cut('Die Antwort lautet, nach reiflicher Überlegung aller Umstände und unter Berücksichtigung sämtlicher Fußnoten, ganz eindeutig', 120)
 const quiz = (q) => ({ timeLimit: 300, ...q })
+/** A slide text at the limit (500), with descenders and a line break. */
+export const TEXT500 = cut('Folientext mit Unterlängen: gypsy jugglers quietly yapping.\n' + rep(LOREM, 10), 500)
 
 /** The rooms: mode and title (S1.6: the longest title the server keeps, 80 characters, words of 30 letters). */
 export const ROOMS = {
@@ -128,6 +130,13 @@ export const CASES = [
 	{ id: 'S8.4d', room: 'poll', q: { type: 'scale', question: 'Skala bis 20, viele Stimmen', scaleMode: 'single', scaleMax: 20, minLabel: 'gar nicht', maxLabel: 'sehr' }, demo: 400 },
 	{ id: 'S8.5', room: 'quiz', q: quiz({ type: 'choice', question: Q1000, options: ['Hoch', 'Breit'], correctIndex: 0 }), image: [600, 2000], answers: [0] },
 	{ id: 'S8.5b', room: 'quiz', q: quiz({ type: 'choice', question: Q1000, options: ['Hoch', 'Breit'], correctIndex: 1 }), image: [3000, 400], answers: [1] },
+	// the last case of the quiz room: the quiz ends while this slide is on the screen (final standings)
+	{ id: 'S8.7b', room: 'quiz', q: quiz({ type: 'slide', question: BEET, text: TEXT500 }), image: [600, 2000], states: ['open'] },
+	// S8.7: slides (heading, text, image; no answers): only the state open
+	{ id: 'S8.7', room: 'poll', q: { type: 'slide', question: Q1000, text: TEXT500 }, states: ['open'], sizes: 'smallest' },
+	{ id: 'S8.7c', room: 'poll', q: { type: 'slide', question: BEET, text: TEXT500 }, image: [3000, 400], states: ['open'] },
+	{ id: 'S8.7d', room: 'poll', q: { type: 'slide', question: '?' }, states: ['open'] },
+	{ id: 'S8.7e', room: 'poll', q: { type: 'slide', question: '<b>Fett?</b> **Stern** `Code` &amp; &lt;script&gt;alert(1)&lt;/script&gt;', text: '<i>kursiv</i> {{ room.code }}\nZeile  zwei\n\n<script>alert(1)</script>' }, states: ['open'] },
 	{ id: 'S8.6', room: 'poll', q: { type: 'words', question: 'Fünf lange Wörter', maxWords: 5 }, answers: Array.from({ length: 6 }, (_, v) => Array.from({ length: 5 }, (_, k) => cut(`${W30}`, 28) + String(v * 5 + k).padStart(2, '0'))) },
 ]
 
@@ -135,9 +144,122 @@ export const CASES = [
 export const COVERED = {
 	'S1.6': 'title of the room "poll"',
 	'S2.7': 'a nickname of S7.3',
+	'S2.8': 'the case nicknames (name form at 320 px and zoom 200 %)',
 	'S4.3': 'nicknames of S7.3',
+	'S8.8': 'the case partial (matching S8.3 with partial credit, 400 answers)',
 	'S9.1': 'the dark projector and phone pages run in German',
 	'S9.2': 'zoom devices of the sweep (zoomDesk, zoomPhone)',
 	'S9.3': 'sizes of the sweep (window)',
 	'S9.4': 'the case projector (size note at 1024×600)',
+	'S10.1': 'the case qa (QA_STRESS)',
+	'S10.2': 'the case qa (QA_STRESS)',
+	'S10.3': 'the case qa (QA_STRESS)',
+	'S10.4': 'the case qa (QA_STRESS)',
+	'S11.1': 'the case knorke (KNORKE_STRESS)',
+	'S11.2': 'the case knorke (KNORKE_STRESS)',
+	'S11.3': 'the case knorke (KNORKE_STRESS)',
+	'S11.4': 'the case knorkeheld (KNORKE_HELD_STRESS)',
+	'S12.1': 'the case mindmap (MINDMAP_STRESS)',
+	'S12.2': 'the case mindmap (MINDMAP_STRESS)',
+	'S13.1': 'the case deskhint (DESK_HINT_STRESS)',
+	'S14.1': 'the case deckfile (DECKFILE_STRESS)',
+	'S14.2': 'the case deckfile (DECKFILE_STRESS)',
+	'S14.3': 'the case deckfile (DECKFILE_STRESS)',
+	'S15.1': 'the case deckfile (GIFT_STRESS)',
+	'S15.2': 'the case deckfile (GIFT_STRESS)',
+	'S16.1': 'the case deckfile (MOODLE_STRESS)',
+	'S16.2': 'the case deckfile (MOODLE_STRESS)',
+	'S17.1': 'the case deskcontent (LONG names tied on the desk)',
+	'S17.2': 'the case deskcontent (the held-back word list)',
+	'S18.1': 'the case settings (the line under the longest title at 1440×900)',
+	'S18.2': 'the case settings (the dialog in German on tablet and phone)',
+	'S19.1': 'the case deckside (rows and the right column from 1440 to 390 px)',
+	'S20.1': 'the case rowcomposer (the composer open in each stress row from 1440 to 390 px, light and dark)',
+	'S21.1': 'the case typepick (the type grid at the end and in a stress row with the German names, 1366 to 390 px, light and dark)',
+	'S21.2': 'the case typepick (the correct switches and answer widths of the Danube question on a 390 px phone)',
+	'S22.1': 'the case roomlist (the rows of the longest, the Danube and a right-to-left title beside an untitled room, 1366 to 390 px, light and dark)',
+	'S22.2': 'the case roomlist (no hit, the New room dialog, the landing, the load error and the gone page, 1366 to 390 px, light and dark)',
+	'S23.1': 'the case overview (the summary of the longest title with the S1.1, S2.1 and S4.1 questions at 1366 and 390 px)',
+	'S23.2': 'the case overview (open free-text answers: the Danube word twice, a long sentence, right-to-left text, at 1366 and 390 px)',
+	'S24.1': 'the case editconflict (the conflict notice with the S2.1 name and six field groups in the composer, 1366 to 390 px, light and dark)',
+}
+
+/**
+ * S13.1: the desk's hints on ❓ and 🐢 (case deskhint), both at once with three-digit counts; the case writes them
+ * into the desk's reaction answer in the browser instead of joining hundreds of phones.
+ */
+export const DESK_HINT_STRESS = [{ kind: 'question', count: 120 }, { kind: 'slower', count: 999 }]
+
+/**
+ * S11: "To Knorke board" (case knorke). The room title and question of the word cloud that the phone sends (the
+ * dialog's title field gets "<room> – <question>", cut to 200), a board title of 200 characters without a space in
+ * the dialog's list, and free-text answers that must arrive as literal note text.
+ */
+export const KNORKE_STRESS = {
+	roomTitle: ROOMS.poll.title,
+	question: Q1000,
+	boardTitle: cut(rep('Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung', 3).replace(/ /g, ''), 200),
+	answers: ['<b>Fett?</b> **Stern** {{ room.code }}', 'a'.repeat(100)],
+}
+
+/**
+ * S11.4: answers the AI check keeps off a Knorke board (case knorkeheld): 120 flagged words (the fake provider flags
+ * every word with "badword") and 3 in a slow check, so the hint under the send button holds two big numbers.
+ */
+export const KNORKE_HELD_STRESS = {
+	fine: ['Apple', 'Banana'],
+	held: Array.from({ length: 120 }, (_, i) => 'badword' + (i + 1)),
+	slow: ['slowpokea', 'slowpokeb', 'slowpokec'],
+}
+
+/**
+ * S12: "Mind map to Knorke" (case mindmap). Six words of 40 characters (the cut of a word) with six first letters,
+ * one with "longtitle" (the fake AI then gives every theme a title past the 60-character cut): six long themes with
+ * long examples beside the button; a board title of 200 characters without a space for the "sent" line.
+ */
+export const MINDMAP_STRESS = {
+	words: ['Apple', 'Banana', 'Cherry', 'Date', 'Elder', 'Fig longtitle'].map((w) => cut(w + ' with a rather long word that goes on and on', 40)),
+	boardTitle: cut(rep('Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung', 3).replace(/ /g, ''), 200),
+}
+
+/**
+ * S10: audience questions (the server keeps 280 characters of text and 32 of a name); the case qa puts each on the
+ * projector and checks it on projector, desk and phone.
+ */
+export const QA_STRESS = [
+	{ id: 'S10.1', text: cut(rep(BEET, 5), 280), name: W30 },
+	{ id: 'S10.2', text: cut(rep('Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung', 4).replace(/ /g, ''), 280) },
+	{ id: 'S10.3', text: 'ما هي عاصمة ألمانيا؟ برلين أم Bonn؟', name: 'محمد' },
+	{ id: 'S10.4', text: '<b>Fett?</b> **Stern** `Code` &amp; &lt;script&gt;alert(1)&lt;/script&gt; {{ room.code }}' },
+]
+
+/**
+ * S14: questions of a deck file in the import preview (case deckfile), as the file holds them (the server only
+ * reads them there, so the invalid ones need not pass its checks).
+ */
+export const DECKFILE_STRESS = [
+	{ id: 'S14.1', q: quiz({ type: 'choice', question: Q1000, options: ['Ja', 'Nein'], correctIndex: 0 }) },
+	{ id: 'S14.2', q: quiz({ type: 'choice', question: DONAU, options: ['Ich', 'Du'], correctIndex: 1 }) },
+	{ id: 'S14.3', q: quiz({ type: 'choice', question: BEET, options: EIGHT200 }) },
+	{ id: 'S14.3b', q: quiz({ type: 'choice', question: 'Neun Optionen', options: ['1', '2', '3', '4', '5', '6', '7', '8', '9'], correctIndex: 0 }) },
+]
+
+/**
+ * S15: a GIFT file (Moodle's text format) in the import preview (case deckfile): an essay, which Pulse lacks, with
+ * a stem of 1000 characters and one with the Danube word, next to a question that gets in.
+ */
+export const GIFT_STRESS = [
+	{ id: 'S15.1', gift: Q1000 + ' {}' },
+	{ id: 'S15.2', gift: DONAU + ' {}' },
+	{ id: 'S15.ok', gift: 'Ja oder nein? {T}' },
+]
+
+/**
+ * S16: a Moodle XML file in the import preview (case deckfile): a category of 200 characters made of the Danube
+ * word as a group head, and a question whose display Pulse simplifies (a table, a partial answer) with the notice
+ * under a Danube-word stem, next to a plain question of a short category.
+ */
+export const MOODLE_STRESS = {
+	longCategory: cut(rep('Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung', 3).replace(/ /g, ''), 200),
+	noticeStem: DONAU,
 }

@@ -48,9 +48,11 @@ import PulseIcon from './ui/PulseIcon.vue'
 import { aiNoticeApi } from '../util/routes.js'
 import { serverMessage } from '../toast.js'
 import { t } from '../util/l10n.js'
+import { refocus, wrapTab } from '../util/focus.js'
 
 export default {
 	name: 'AiNoticeDialog',
+	emits: ['cancel', 'confirmed'],
 	components: { PulseIcon },
 	data() {
 		return { busy: false, error: '' }
@@ -59,9 +61,8 @@ export default {
 		this.opener = document.activeElement
 		this.$nextTick(() => (this.$refs.ok || this.$refs.dialog).focus())
 	},
-	beforeDestroy() {
-		const el = this.opener
-		if (el && el.isConnected && typeof el.focus === 'function') el.focus()
+	beforeUnmount() {
+		refocus(this.opener)
 	},
 	methods: {
 		async confirm() {
@@ -84,16 +85,7 @@ export default {
 			}
 			if (e.key !== 'Tab') return
 			const els = Array.from(this.$refs.dialog.querySelectorAll('button')).filter((el) => !el.disabled)
-			if (!els.length) return
-			const first = els[0]
-			const last = els[els.length - 1]
-			if (e.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.dialog)) {
-				e.preventDefault()
-				last.focus()
-			} else if (!e.shiftKey && document.activeElement === last) {
-				e.preventDefault()
-				first.focus()
-			}
+			wrapTab(e, this.$refs.dialog, els)
 		},
 	},
 }

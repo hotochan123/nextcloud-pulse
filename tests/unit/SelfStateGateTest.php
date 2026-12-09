@@ -131,6 +131,29 @@ class SelfStateGateTest extends PaceStateTestCase {
         $this->assertSame(900, $data['myScore']);
     }
 
+    public function testPartlyRightAnswerWithItsShareOfThePoints(): void {
+        $this->row(11, 'tok-anna', self::NOW - 10);
+        $vote = $this->vote(11, 'tok-anna', 'AA', 600, false, self::NOW - 4);
+        $vote->setPayload((string)json_encode(['share' => 0.6] + json_decode($vote->getPayload(), true)));
+
+        $this->assertSame(
+            ['answered' => true, 'final' => true, 'verdict' => 'partial', 'correct' => false, 'points' => 600, 'share' => 0.6],
+            $this->phone()['myResult'],
+        );
+    }
+
+    public function testPartlyRightAnswerStaysSavedWithFeedbackAtTheEnd(): void {
+        $this->room->setFeedback('end');
+        $this->row(11, 'tok-anna', self::NOW - 10);
+        $vote = $this->vote(11, 'tok-anna', 'AA', 600, false, self::NOW - 4);
+        $vote->setPayload((string)json_encode(['share' => 0.6] + json_decode($vote->getPayload(), true)));
+
+        $this->assertSame(
+            ['answered' => true, 'final' => true, 'verdict' => 'saved', 'correct' => null, 'points' => null],
+            $this->phone()['myResult'],
+        );
+    }
+
     public function testWrongAnswerZeroPoints(): void {
         $this->row(11, 'tok-anna', self::NOW - 10);
         $this->vote(11, 'tok-anna', 'BB', 0, false, self::NOW - 4);
@@ -244,7 +267,7 @@ class SelfStateGateTest extends PaceStateTestCase {
 
         $progress = $this->phone()['progress'];
 
-        $this->assertSame(['k' => 2, 'n' => 3, 'started' => true, 'finished' => false, 'timeUp' => false, 'currentPollId' => 12, 'after' => 12], $progress);
+        $this->assertSame(['k' => 2, 'n' => 3, 'started' => true, 'finished' => false, 'timeUp' => false, 'currentPollId' => 12, 'last' => false, 'after' => 12], $progress);
     }
 
     public function testAbortWithoutOpenRowPointsAfterToTheLeftRow(): void {
@@ -275,7 +298,7 @@ class SelfStateGateTest extends PaceStateTestCase {
         $data = $this->phone();
 
         $this->assertSame('Anna', $data['nickname']);
-        $this->assertSame(['k' => 0, 'n' => 3, 'started' => false, 'finished' => false, 'timeUp' => false, 'currentPollId' => 0, 'after' => 0], $data['progress']);
+        $this->assertSame(['k' => 0, 'n' => 3, 'started' => false, 'finished' => false, 'timeUp' => false, 'currentPollId' => 0, 'last' => false, 'after' => 0], $data['progress']);
         $this->assertNull($data['poll']);
     }
 

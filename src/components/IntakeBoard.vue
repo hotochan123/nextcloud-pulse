@@ -5,13 +5,13 @@
 <template>
 	<div class="intake" :class="{ 'is-frozen': frozen, 'is-compact': compact }">
 		<p class="intake-num">{{ shownAnswered }}</p>
-		<p v-if="slots" class="intake-ref">{{ t('pulse', 'of {total} here', { total: slots }) }}</p>
+		<p v-if="reference" class="intake-ref">{{ t('pulse', 'of {total} here', { total: reference }) }}</p>
 		<p v-else class="intake-ref">{{ n('pulse', 'answer', 'answers', shownAnswered) }}</p>
 
 		<!-- Above 200 connected people the grid turns into a texture that says
 		     nothing; then a row in the stage grammar carries the same message. -->
 		<div v-if="asBar" class="srows intake-bar">
-			<StageRow :label="t('pulse', 'Answers')" :value="shownAnswered + ' / ' + slots" :pct="barPct" />
+			<StageRow :label="t('pulse', 'Answers')" :value="reference ? shownAnswered + ' / ' + reference : String(shownAnswered)" :pct="barPct" />
 		</div>
 		<div v-else class="intake-grid" :class="{ 'is-dense': dense }" role="img" :aria-label="ariaLabel">
 			<span v-for="i in gridSlots" :key="i" class="intake-slot" :data-on="i <= shownAnswered ? '' : null" />
@@ -33,6 +33,7 @@
  * never re-sorted. The grid does not reveal who answered what and when.
  */
 import StageRow from './StageRow.vue'
+import { intakeReference } from '../util/desk-feed.js'
 
 // From here on the grid gets denser, or is replaced by a row altogether.
 const DENSE_FROM = 61
@@ -63,6 +64,11 @@ export default {
 		slots() {
 			return Math.max(this.maxSlots, this.present, this.shownAnswered)
 		},
+		// The number after "of": the connected people, the same number as the
+		// desk header (util/desk-feed.js); the grid keeps its own high-water mark.
+		reference() {
+			return intakeReference(this.present, this.shownAnswered)
+		},
 		shownAnswered() {
 			return this.frozenAt === null ? this.answered : this.frozenAt
 		},
@@ -83,8 +89,8 @@ export default {
 			return this.slots ? Math.round((this.shownAnswered / this.slots) * 100) : 0
 		},
 		ariaLabel() {
-			return this.slots
-				? this.t('pulse', '{count} of {total} have answered', { count: this.shownAnswered, total: this.slots })
+			return this.reference
+				? this.t('pulse', '{count} of {total} have answered', { count: this.shownAnswered, total: this.reference })
 				: this.shownAnswered + ' ' + this.n('pulse', 'answer', 'answers', this.shownAnswered)
 		},
 	},

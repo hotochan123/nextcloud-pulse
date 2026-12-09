@@ -17,6 +17,7 @@ use OCA\Pulse\Db\PollMapper;
 use OCA\Pulse\Db\Presence;
 use OCA\Pulse\Db\Progress;
 use OCA\Pulse\Db\Room;
+use OCA\Pulse\Db\Share;
 use OCA\Pulse\Db\RoomMapper;
 use OCA\Pulse\Db\Vote;
 use OCA\Pulse\Service\CodeGenerator;
@@ -65,6 +66,7 @@ class InsertColumnsTest extends TestCase {
         'pulse_presence' => Presence::class,
         'pulse_players' => Player::class,
         'pulse_progress' => Progress::class,
+        'pulse_shares' => Share::class,
     ];
 
     private static ?Schema $schema = null;

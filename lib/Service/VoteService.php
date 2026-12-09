@@ -20,6 +20,7 @@ use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception;
 use OCP\ICacheFactory;
+use OCP\IConfig;
 use OCP\IL10N;
 use OCP\Security\RateLimiting\ILimiter;
 use OCP\Security\RateLimiting\IRateLimitExceededException;
@@ -75,9 +76,15 @@ class VoteService {
         private Limits $limits,
         // filter before the projector: AI check of new answers
         ?ModerationService $moderation = null,
+        // joining: the room's switch "Generated nicknames" (NicknameGenerator)
+        ?IConfig $config = null,
     ) {
         $this->moderation = $moderation;
+        $this->config = $config;
     }
+
+    /** Not promoted, like $moderation: null in tests built without the constructor (switch off). */
+    private ?IConfig $config = null;
 
     /** Not promoted: tests build the service without its constructor, then it stays null. */
     private ?ModerationService $moderation = null;
@@ -95,6 +102,7 @@ class VoteService {
      * row (recordSelfVote).
      *
      * @throws \InvalidArgumentException no active question / invalid value
+     * @throws AiBusyException           new answers, and the question's AI checks are used up
      * @throws RoomGoneException         self-paced: room deleted in the meantime
      */
     public function recordVote(Room $room, #[\SensitiveParameter] string $voterToken, #[\SensitiveParameter] mixed $value, bool $keyboard = false, ?int $pollId = null): void {
@@ -114,9 +122,17 @@ class VoteService {
         } catch (DoesNotExistException) {
             throw new \InvalidArgumentException($this->l10n->t('No question is running right now.'));
         }
+        if ($poll->isSlide()) {
+            throw new \InvalidArgumentException($this->l10n->t('This slide takes no answers.'));
+        }
+
+        if ($this->moderation !== null && ModerationService::moderatable($room, $poll)) {
+            $this->moderation->admit($room, $poll, $this->answers->normalizeValue($poll, $value));
+        }
 
         if ($room->getMode() === 'quiz') {
             $this->recordQuizVote($room, $poll, $voterToken, $value, $keyboard);
+            $this->assertSameRun($poll, $voterToken);
             $this->moderation?->afterVote($room, $poll, $this->answers->normalizeValue($poll, $value));
             return;
         }
@@ -157,7 +173,33 @@ class VoteService {
                 $this->voteMapper->update($existing);
             }
         }
+        $this->assertSameRun($poll, $voterToken);
         $this->moderation?->afterVote($room, $poll, $this->answers->normalizeValue($poll, $value));
+    }
+
+    /**
+     * After a moderated vote is written: is its question still in the run the
+     * vote was read in? A reset, switching the practice run, or deleting the
+     * question changes or removes the question before it deletes the votes
+     * (RoomService::resetRoom, DeckService::deletePoll); a vote written in
+     * between would otherwise survive into the next run — a test vote in the
+     * real results, or a row pointing at no question. It takes itself back.
+     * Moving on to the next question changes nothing here: a vote in flight
+     * still counts for the question it answered.
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function assertSameRun(Poll $poll, #[\SensitiveParameter] string $voterToken): void {
+        try {
+            $same = $this->pollMapper->find($poll->getId())->getStartedAt() === $poll->getStartedAt();
+        } catch (DoesNotExistException) {
+            $same = false;
+        }
+        if ($same) {
+            return;
+        }
+        $this->voteMapper->deleteByPollsAndToken([$poll->getId()], $voterToken);
+        throw new \InvalidArgumentException($this->l10n->t('This question is closed.'));
     }
 
     // ── Quiz ────────────────────────────────────────────────────────────────
@@ -184,7 +226,7 @@ class VoteService {
         }
         return $this->paceService->locked($room, fn (Room $r): Player => PaceService::isSelf($r)
             ? $this->selfJoin($r, $voterToken, $nickname, $remoteAddress)
-            : $this->liveJoin($r, $voterToken, $nickname));
+            : $this->liveJoin($r, $voterToken, $nickname, $remoteAddress));
     }
 
     /**
@@ -214,13 +256,15 @@ class VoteService {
      *   a script's players (and the leaderboards every view reads); anyone
      *   already playing still gets back in.
      *
-     * No count per address: a conference behind one NAT address can have
-     * many players. Against a script, the host locks joining once the room
-     * is in, and removes what got through.
+     * - New players per address, as in the self-paced join (countNewPlayer,
+     *   Limits::NEW_PLAYERS_PER_ADDRESS): otherwise one script fills the quiz
+     *   with made-up names before the class arrives, and nobody removes 600
+     *   by hand. A hall behind one NAT address raises the limit.
      *
      * @throws \InvalidArgumentException
+     * @throws JoinLimitException
      */
-    private function liveJoin(Room $room, #[\SensitiveParameter] string $voterToken, #[\SensitiveParameter] string $nickname): Player {
+    private function liveJoin(Room $room, #[\SensitiveParameter] string $voterToken, #[\SensitiveParameter] string $nickname, ?string $remoteAddress): Player {
         $nickname = $this->sanitizeNickname($nickname);
         $players = $this->playerMapper->findByRoom($room->getId());
         $mine = self::ownPlayer($players, $voterToken);
@@ -242,7 +286,11 @@ class VoteService {
         if ($renames && ($ended || $this->voteMapper->findByPolls($pollIds, $voterToken) !== [])) {
             throw new \InvalidArgumentException($this->l10n->t('You can\'t change your name after starting.'));
         }
+        $this->assertGeneratedName($room, $nickname, $mine);
         $this->assertNameFree($players, $voterToken, $nickname, $mine);
+        if ($mine === null) {
+            $this->countNewPlayer($room, $remoteAddress);
+        }
         if ($mine === null && $this->voteMapper->findByPolls($pollIds, $voterToken) !== []) {
             $this->voteMapper->deleteByPollsAndToken($pollIds, $voterToken);
         }
@@ -285,6 +333,7 @@ class VoteService {
             && $this->progressMapper->findByRoomAndToken($room->getId(), $voterToken) !== []) {
             throw new \InvalidArgumentException($this->l10n->t('You can\'t change your name after starting.'));
         }
+        $this->assertGeneratedName($room, $nickname, $mine);
         $this->assertNameFree($players, $voterToken, $nickname, $mine);
         if ($mine === null) {
             $this->countNewPlayer($room, $remoteAddress);
@@ -351,7 +400,7 @@ class VoteService {
     }
 
     /**
-     * Count a new self-paced player against its address and room: at most
+     * Count a new player against its address and room: at most
      * Limits::NEW_PLAYERS_PER_ADDRESS (default PaceService::NEW_PLAYER_LIMIT)
      * per JOIN_PERIOD. Only successful new
      * players count (this is the last check before registering) — a class
@@ -407,6 +456,22 @@ class VoteService {
         }
         if (TallyService::clashIn($nickname, $others) !== null) {
             throw new \InvalidArgumentException($this->l10n->t('This name is already taken. Please choose another one.'));
+        }
+    }
+
+    /**
+     * With "Generated nicknames" on, a new name must be one of the generated
+     * ones (NicknameGenerator::isGenerated). Re-sending one's own stored name
+     * always works: whoever joined before the switch went on keeps their name.
+     *
+     * @throws \InvalidArgumentException 'Please choose one of the suggested names.'
+     */
+    private function assertGeneratedName(Room $room, #[\SensitiveParameter] string $nickname, ?Player $mine): void {
+        if ($mine !== null && $mine->getNickname() === $nickname) {
+            return;
+        }
+        if (NicknameGenerator::enabled($this->config, $room) && !NicknameGenerator::isGenerated($nickname)) {
+            throw new \InvalidArgumentException($this->l10n->t('Please choose one of the suggested names.'));
         }
     }
 
@@ -546,6 +611,10 @@ class VoteService {
         } catch (DoesNotExistException) {
             // Defensive: the open row's question no longer exists.
             throw new \InvalidArgumentException($this->l10n->t('This question is closed.'));
+        }
+        if ($poll->isSlide()) {
+            // A slide on the way through the deck: only "Next", never an answer.
+            throw new \InvalidArgumentException($this->l10n->t('This slide takes no answers.'));
         }
 
         // The 5–300 s clamp still applies in the deck; without a timer, no limit.
@@ -744,6 +813,21 @@ class VoteService {
         $key = $poll->getAnswerKeyArray();
         $accepted = array_values($key['accepted'] ?? []);
         $rejected = array_values($key['rejected'] ?? []);
+        // A participant's answer graded correct joins the solution, marked as
+        // such (DeckService::authoredKey): copies for colleagues and deck
+        // files carry only what the author wrote.
+        $graded = array_values($key[DeckService::GRADED] ?? []);
+        $gradedNorms = [];
+        foreach ($graded as $g) {
+            $gradedNorms[TallyService::normalizeText((string)$g)] = true;
+        }
+        $authored = [];
+        foreach ($accepted as $a) {
+            $norm = TallyService::normalizeText((string)$a);
+            if (!isset($gradedNorms[$norm])) {
+                $authored[$norm] = true;
+            }
+        }
         $byNorm = [];
         foreach ($grades as [$answer, $correct]) {
             $norm = TallyService::normalizeText((string)$answer);
@@ -756,15 +840,23 @@ class VoteService {
             ));
             $accepted = $strip($accepted);
             $rejected = $strip($rejected);
+            $graded = $strip($graded);
             $sample = mb_substr(trim((string)$answer), 0, DeckService::TEXT_MAX);
             if ($correct) {
                 $accepted[] = $sample;
+                if (!isset($authored[$norm])) {
+                    $graded[] = $sample;
+                }
             } else {
                 $rejected[] = $sample;
             }
             $byNorm[$norm] = (bool)$correct;
         }
-        $poll->setSolutionKeepingModeration(json_encode(['accepted' => $accepted, 'rejected' => $rejected]));
+        $solution = ['accepted' => $accepted, 'rejected' => $rejected];
+        if ($graded !== []) {
+            $solution[DeckService::GRADED] = $graded;
+        }
+        $poll->setSolutionKeepingModeration(json_encode($solution));
         $this->pollMapper->update($poll);
         if ($byNorm === []) {
             return;

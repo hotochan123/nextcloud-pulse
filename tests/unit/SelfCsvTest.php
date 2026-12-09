@@ -29,10 +29,20 @@ class SelfCsvTest extends PaceStateTestCase {
 
         $lines = $this->csv('answers');
 
-        $this->assertSame(['Name', 'No.', 'Question', 'Type', 'Answer', 'Result', 'Points', 'Time (s)', 'Answered at'], $lines[0]);
-        $this->assertSame(['Anna', '1', 'Hauptstadt von Frankreich?', 'Multiple choice', 'Paris', 'Correct', '900', '10', 'T' . (self::NOW - 80)], $lines[1]);
-        $this->assertSame(['Anna', '2', 'Planeten nach Größe', 'Ranking', 'Jupiter > Saturn > Neptun', 'Correct', '1000', '', 'T' . (self::NOW - 40)], $lines[2]);
+        $this->assertSame(['Name', 'No.', 'Question', 'Type', 'Answer', 'Result', 'Credit', 'Points', 'Time (s)', 'Answered at'], $lines[0]);
+        $this->assertSame(['Anna', '1', 'Hauptstadt von Frankreich?', 'Multiple choice', 'Paris', 'Correct', '100%', '900', '10', 'T' . (self::NOW - 80)], $lines[1]);
+        $this->assertSame(['Anna', '2', 'Planeten nach Größe', 'Ranking', 'Jupiter > Saturn > Neptun', 'Correct', '100%', '1000', '', 'T' . (self::NOW - 40)], $lines[2]);
         $this->assertCount(3, $lines, 'one line per vote');
+    }
+
+    public function testPartlyRightAnswerShowsItsCredit(): void {
+        $this->row(12, 'tok-anna', self::NOW - 60, self::NOW - 30);
+        $vote = $this->vote(12, 'tok-anna', ['JU01', 'NE03', 'SA02'], 333, false, self::NOW - 40);
+        $vote->setPayload((string)json_encode(['share' => 0.3333] + json_decode($vote->getPayload(), true)));
+
+        $lines = $this->csv('answers');
+
+        $this->assertSame(['Partly right', '33%', '333'], array_slice($lines[1], 5, 3));
     }
 
     public function testAnswersByQuestionThenNameAndResult(): void {
@@ -45,8 +55,8 @@ class SelfCsvTest extends PaceStateTestCase {
 
         $lines = $this->csv('answers');
 
-        $this->assertSame([['Anna', '1', '—', ''], ['Cem', '1', 'Wrong', '0'], ['Ben', '3', 'Pending', '0']], array_map(
-            static fn (array $l): array => [$l[0], $l[1], $l[5], $l[6]],
+        $this->assertSame([['Anna', '1', '—', '', ''], ['Cem', '1', 'Wrong', '0%', '0'], ['Ben', '3', 'Pending', '', '0']], array_map(
+            static fn (array $l): array => [$l[0], $l[1], $l[5], $l[6], $l[7]],
             array_slice($lines, 1),
         ));
     }

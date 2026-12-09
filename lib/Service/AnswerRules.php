@@ -264,13 +264,15 @@ class AnswerRules {
      *
      * @param ?int $limit time limit for the speed points; null = the question's
      *        (moderated). Self-paced 0 without a timer -> flat points.
-     * @return array{value:mixed, points:int, correct:bool, elapsed:int, norm?:string}
+     * @return array{value:mixed, points:int, correct:bool, elapsed:int, norm?:string, share?:float}
      */
     public function quizPayload(Poll $poll, #[\SensitiveParameter] mixed $normalized, int $elapsed, ?int $limit = null): array {
         $limit ??= $poll->getTimeLimit();
         $type = $poll->getType();
         $correct = false;
         $extra = [];
+        $partial = $poll->hasPartialCredit();
+        $share = null; // [right shares, all shares] with the partial-credit switch
         if ($type === 'choice' || $type === 'truefalse') {
             $correct = is_string($normalized) && $normalized !== '' && $normalized === $poll->getCorrectOption();
         } elseif ($type === 'multi') {
@@ -278,21 +280,46 @@ class AnswerRules {
             sort($want);
             $got = is_array($normalized) ? $normalized : [];
             sort($got);
-            $correct = $got === $want; // all-or-nothing
+            $correct = $got === $want; // all-or-nothing without the partial-credit switch
+            if ($partial && $want !== []) {
+                // Every correct option ticked adds one share, every wrong one
+                // ticked takes one away, never below 0 (as in Moodle).
+                $hits = count(array_intersect($got, $want));
+                $share = [max(0, $hits - (count($got) - $hits)), count($want)];
+            }
         } elseif ($type === 'rank') {
             // All-or-nothing as with multiple choice: the order must match
-            // exactly. Partial credit (e.g. Kendall tau) would water down "correct"
-            // in the leaderboard — deliberately not.
+            // exactly. With the partial-credit switch: the share of options
+            // in their right place.
             $want = $poll->getAnswerKeyArray()['order'] ?? [];
             $correct = is_array($normalized) && $normalized === $want && $want !== [];
+            if ($partial && $want !== [] && is_array($normalized)) {
+                $right = 0;
+                foreach (array_values($want) as $i => $id) {
+                    if (($normalized[$i] ?? null) === $id) {
+                        $right++;
+                    }
+                }
+                $share = [$right, count($want)];
+            }
         } elseif ($type === 'match') {
             // Like multiple choice and ranking: all-or-nothing. Every
             // assignment has to be right, otherwise there is no point.
+            // With the partial-credit switch: the share of right pairs.
             $want = $poll->getAnswerKeyArray()['map'] ?? [];
             $got = is_array($normalized) ? $normalized : [];
             ksort($want);
             ksort($got);
             $correct = $want !== [] && $got === $want;
+            if ($partial && $want !== []) {
+                $right = 0;
+                foreach ($want as $item => $target) {
+                    if (($got[$item] ?? null) === $target) {
+                        $right++;
+                    }
+                }
+                $share = [$right, count($want)];
+            }
         } elseif ($type === 'number') {
             $key = $poll->getAnswerKeyArray();
             $target = (float)($key['target'] ?? 0);
@@ -304,6 +331,13 @@ class AnswerRules {
             $extra['norm'] = $norm;
         }
         $points = $correct ? $this->quizService->points($elapsed, $limit) : 0;
+        if ($share !== null) {
+            // Counted in whole shares, so "correct" never hangs on a float.
+            [$right, $all] = $share;
+            $correct = $right === $all;
+            $points = (int)round($this->quizService->points($elapsed, $limit) * $right / $all);
+            $extra['share'] = round($right / $all, 4);
+        }
         return array_merge([
             'value' => $normalized,
             'points' => $points,

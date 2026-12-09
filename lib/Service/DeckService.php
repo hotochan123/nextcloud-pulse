@@ -14,7 +14,9 @@ use OCA\Pulse\Db\RoomMapper;
 use OCA\Pulse\Db\VoteMapper;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\IConfig;
 use OCP\IL10N;
+use OCP\IUserManager;
 
 /**
  * A room's deck: create, edit, sort and delete questions, set the
@@ -25,10 +27,17 @@ use OCP\IL10N;
  * not sent.
  */
 class DeckService {
-    private const TYPES_POLL = ['choice', 'words', 'scale', 'rank', 'match'];
-    private const TYPES_QUIZ = ['choice', 'truefalse', 'multi', 'number', 'text', 'rank', 'match'];
+    private const TYPES_POLL = ['choice', 'words', 'scale', 'rank', 'match', 'slide'];
+    private const TYPES_QUIZ = ['choice', 'truefalse', 'multi', 'number', 'text', 'rank', 'match', 'slide'];
+    /** Characters of a slide's text (below its heading); longer text is cut like an explanation. */
+    public const SLIDE_TEXT_MAX = 500;
     /** Free text: upper limit for one answer (characters). AnswerRules (the vote) and VoteService (grading) truncate to it as well. */
     public const TEXT_MAX = 100;
+    /**
+     * Free-text solution: the accepted answers that are participants' answers
+     * graded correct (VoteService::applyGrades), not the author's.
+     */
+    public const GRADED = 'graded';
     private const MIN_OPTIONS = 2;
     private const MAX_OPTIONS = 8;
     /**
@@ -64,12 +73,30 @@ class DeckService {
         private Limits $limits,
         // the switch "AI help" in the room view
         ?ModerationService $moderation = null,
+        // the switch "Reactions on projector" in the room view
+        ?ReactionService $reactions = null,
+        // the switch "Generated nicknames" in the room view
+        ?IConfig $config = null,
+        // AI tasks with participants' answers: they go with the question
+        ?AiTaskCleanup $aiTasks = null,
+        // display names of the edit stamps; null in tests: the account id stands in
+        ?IUserManager $users = null,
     ) {
+        $this->users = $users;
         $this->moderation = $moderation;
+        $this->reactions = $reactions;
+        $this->config = $config;
+        $this->aiTasks = $aiTasks;
     }
+
+    /** Not promoted, like $moderation. */
+    private ?IConfig $config = null;
 
     /** Not promoted: tests build the service without its constructor, then it stays null. */
     private ?ModerationService $moderation = null;
+    private ?ReactionService $reactions = null;
+    private ?AiTaskCleanup $aiTasks = null;
+    private ?IUserManager $users = null;
 
     // ── Polls ─────────────────────────────────────────────────────────────────
 
@@ -81,7 +108,7 @@ class DeckService {
      * @throws \InvalidArgumentException on invalid input, or when the room
      *                                   already holds Limits::POLLS_PER_ROOM questions
      */
-    public function addPoll(Room $room, array $data): Poll {
+    public function addPoll(Room $room, array $data, ?string $uid = null): Poll {
         $max = $this->limits->get(Limits::POLLS_PER_ROOM);
         if ($this->pollMapper->countByRoom($room->getId()) >= $max) {
             throw $this->tooManyPolls($max);
@@ -91,6 +118,11 @@ class DeckService {
         $poll->setStatus('active');
         $poll->setPosition($this->pollMapper->nextPosition($room->getId()));
         $poll->setCreatedAt($this->timeFactory->getTime());
+        // Edit stamp: version 0 (column default), written by whoever created it.
+        $poll->setUpdatedAt($poll->getCreatedAt());
+        if ($uid !== null && $uid !== '') {
+            $poll->setUpdatedBy($uid);
+        }
         $this->applyPollData($poll, $data, $room->getMode() === 'quiz');
         $poll = $this->pollMapper->insert($poll);
         // Counted again: parallel requests all passed the check above before
@@ -110,16 +142,41 @@ class DeckService {
      * Edit an existing question. Since choice options get new IDs, the
      * existing votes of this question are discarded (otherwise they would point nowhere).
      *
+     * Edit stamp: $version is the version the composer loaded. When it is
+     * sent and someone saved the question since, nothing is written and an
+     * EditConflictException (409) carries the current question. Without it
+     * (older clients) the last save wins, as before. Either way a save counts
+     * the version up and records $uid and the time.
+     *
      * @throws PollNotFoundException the question is missing or belongs to another room
      * @throws \InvalidArgumentException invalid input
+     * @throws EditConflictException
      */
-    public function updatePoll(Room $room, int $pollId, array $data): Poll {
+    public function updatePoll(Room $room, int $pollId, array $data, ?string $uid = null, ?int $version = null): Poll {
         $poll = $this->requirePollInRoom($room, $pollId);
+        $quiz = $room->getMode() === 'quiz';
+        if ($version !== null && $version !== $poll->getVersion()) {
+            throw $this->editConflict($poll, $data, $quiz);
+        }
+        $base = $poll->getVersion();
         // Hidden answers stay hidden when the question is only reworded; a new
         // type has other answers, so its state starts empty.
         $oldType = $poll->getType();
         $mod = $poll->getModeration();
+        $wasGraded = [];
+        foreach ((array)($poll->getAnswerKeyArray()[self::GRADED] ?? []) as $g) {
+            $wasGraded[TallyService::normalizeText((string)$g)] = true;
+        }
         $this->applyPollData($poll, $data, $room->getMode() === 'quiz');
+        // An edit keeps which accepted answers participants gave (authoredKey).
+        if ($wasGraded !== [] && $poll->getType() === 'text') {
+            $key = $poll->getAnswerKeyArray();
+            $graded = array_values(array_filter((array)($key['accepted'] ?? []),
+                static fn ($a): bool => is_string($a) && isset($wasGraded[TallyService::normalizeText($a)])));
+            if ($graded !== []) {
+                $poll->setAnswerKey(json_encode($key + [self::GRADED => $graded]));
+            }
+        }
         if ($mod !== [] && $poll->getType() === $oldType) {
             $poll->setModeration($mod);
         }
@@ -132,14 +189,32 @@ class DeckService {
         //    and so are their points in the final standings.)
         //  · the running question stays as it is; only a running
         //    quiz timer restarts (the votes are gone, after all).
+        //  · a revealed quiz question on screen runs again: every vote is
+        //    gone, so everybody answers anew on the same footing (quiz
+        //    questions have no "Open again").
         $current = $room->getActivePollId() === $poll->getId();
         if (!$current && $poll->getStatus() !== 'ended') {
             $poll->setStatus('active');
             $poll->setStartedAt(0);
-        } elseif ($current && $room->getMode() === 'quiz' && $poll->getStatus() === 'active') {
+        } elseif ($current && $room->getMode() === 'quiz' && $poll->getStatus() !== 'ended') {
+            $poll->setStatus('active');
             $poll->setStartedAt($this->timeFactory->getTime());
         }
-        $poll = $this->pollMapper->update($poll);
+        $poll->setVersion($base + 1);
+        $poll->setUpdatedBy($uid !== null && $uid !== '' ? $uid : null);
+        $poll->setUpdatedAt($this->timeFactory->getTime());
+        if ($version === null) {
+            $poll = $this->pollMapper->update($poll);
+        } else {
+            // Version and content in one transaction: of two saves that loaded
+            // the same version, the second writes nothing (its votes stay as
+            // well) and reports the first one's content.
+            $saved = $this->pollMapper->updateAtVersion($poll, $base);
+            if ($saved === null) {
+                throw $this->editConflict($this->requirePollInRoom($room, $pollId), $data, $quiz);
+            }
+            $poll = $saved;
+        }
         $this->voteMapper->deleteByPoll($poll->getId());
         return $poll;
     }
@@ -174,6 +249,39 @@ class DeckService {
     }
 
     /**
+     * Would addPoll accept this question? The message it would refuse it
+     * with, or null. Nothing is written (the checks run on a throwaway entity).
+     */
+    public function check(array $data, bool $quiz): ?string {
+        try {
+            $this->applyPollData(new Poll(), $data, $quiz);
+            return null;
+        } catch (\InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+    }
+
+    /**
+     * The question types of a room mode.
+     *
+     * @return list<string>
+     */
+    public static function types(bool $quiz): array {
+        return $quiz ? self::TYPES_QUIZ : self::TYPES_POLL;
+    }
+
+    /**
+     * The quiz switch "Partial credit" of a multiple-answer, ordering or
+     * matching question as a part of its answer key: only when on, so a key
+     * without it stays exactly as before. Anything but a clear yes is off.
+     *
+     * @return array{partial?: true}
+     */
+    private function partialFlag(array $data, bool $quiz): array {
+        return $quiz && Input::flag($data['partialCredit'] ?? null) === true ? ['partial' => true] : [];
+    }
+
+    /**
      * Validates type/question/options and writes them into the entity (without persisting).
      *
      * @throws \InvalidArgumentException
@@ -186,7 +294,9 @@ class DeckService {
         }
         $question = trim(Input::str($data['question'] ?? null));
         if ($question === '') {
-            throw new \InvalidArgumentException($this->l10n->t('The question must not be empty.'));
+            throw new \InvalidArgumentException($type === 'slide'
+                ? $this->l10n->t('The heading must not be empty.')
+                : $this->l10n->t('The question must not be empty.'));
         }
         // Rejected rather than cut: the composer keeps the text open, and a
         // question silently losing its end would change what it asks.
@@ -231,7 +341,7 @@ class DeckService {
                 $options = $this->buildOptions($data['options'] ?? []);
                 $poll->setOptions(json_encode($options));
                 $correct = $this->pickCorrectIds($options, $data['correctIndexes'] ?? []);
-                $poll->setAnswerKey(json_encode(['correct' => $correct]));
+                $poll->setAnswerKey(json_encode(['correct' => $correct] + $this->partialFlag($data, $quiz)));
                 break;
             case 'rank':
                 // Ordering: the same options as for choice — in the quiz the input
@@ -241,7 +351,7 @@ class DeckService {
                 $options = $this->buildOptions($data['options'] ?? []);
                 $poll->setOptions(json_encode($options));
                 if ($quiz) {
-                    $poll->setAnswerKey(json_encode(['order' => array_column($options, 'id')]));
+                    $poll->setAnswerKey(json_encode(['order' => array_column($options, 'id')] + $this->partialFlag($data, $quiz)));
                 }
                 break;
             case 'match':
@@ -252,7 +362,7 @@ class DeckService {
                 [$config, $map] = $this->buildMatch($data['pairs'] ?? []);
                 $poll->setOptions(json_encode($config));
                 if ($quiz) {
-                    $poll->setAnswerKey(json_encode(['map' => $map]));
+                    $poll->setAnswerKey(json_encode(['map' => $map] + $this->partialFlag($data, $quiz)));
                 }
                 break;
             case 'number':
@@ -269,6 +379,11 @@ class DeckService {
             case 'words':
                 $poll->setMaxWords(max(1, min(5, Input::int($data['maxWords'] ?? null) ?? 3)));
                 break;
+            case 'slide':
+                // A slide only shows: heading (the question field), text and image.
+                // No answers, no time limit, no solution: in a quiz as well.
+                $poll->setOptions(json_encode(['text' => $this->buildSlideText($data['text'] ?? null)]));
+                return;
         }
 
         if ($quiz) {
@@ -287,6 +402,15 @@ class DeckService {
         $text = str_replace(["\r\n", "\r"], "\n", Input::str($raw));
         $text = trim(mb_substr(trim($text), 0, self::EXPLANATION_MAX));
         return $text === '' ? null : $text;
+    }
+
+    /**
+     * Slide text: plain text like the explanation (line breaks kept as \n,
+     * trimmed), cut to SLIDE_TEXT_MAX characters; empty is allowed.
+     */
+    private function buildSlideText(mixed $raw): string {
+        $text = str_replace(["\r\n", "\r"], "\n", Input::str($raw));
+        return trim(mb_substr(trim($text), 0, self::SLIDE_TEXT_MAX));
     }
 
     /**
@@ -497,16 +621,20 @@ class DeckService {
         if ($pollId !== 0) {
             $poll = $this->requirePollInRoom($room, $pollId);
             if ($room->getMode() === 'quiz') {
-                // (Re)start the timer and open the question — so even when jumping back
-                // to a question that was already revealed, it runs again.
-                $poll->setStartedAt($this->timeFactory->getTime());
-                $poll->setStatus('active');
-                $this->pollMapper->update($poll);
-                // A new run (or a step back after the final standings)
-                // ends the end: a leftover 'ended' question would otherwise
-                // still mean "quiz over" — with "Reveal at the end" the
-                // overall summary would then give away every solution from question 1 on.
-                $this->pollMapper->unmarkEnded($room->getId(), $poll->getId());
+                // (Re)start the timer and open the question — unless every
+                // phone has had its solution in this run: opening it again
+                // would give whoever had not answered full points for copying
+                // it. Going back to such a question only shows it, revealed as
+                // it was. After the final standings a jump starts a new run.
+                if (!$this->solutionShown($room, $poll)) {
+                    $poll->setStartedAt($this->timeFactory->getTime());
+                    $poll->setStatus('active');
+                    $this->pollMapper->update($poll);
+                    // Opening a question after the final standings (one that
+                    // was skipped) ends the end: a leftover 'ended' question
+                    // would otherwise still mean "quiz over".
+                    $this->pollMapper->unmarkEnded($room->getId(), $poll->getId());
+                }
             } elseif ($poll->getStartedAt() === 0) {
                 // Poll: no timer, but the timestamp marks "has been shown".
                 // The overall summary for the phone only includes questions that were shown
@@ -519,15 +647,181 @@ class DeckService {
         $this->roomMapper->update($room);
     }
 
+    /**
+     * A solution as its author wrote it, for what leaves the owner's room —
+     * copies for colleagues, their view of the deck, deck files: no answer of
+     * the owner's participants, neither those graded correct nor those
+     * graded wrong. Other question types pass unchanged.
+     */
+    public static function authoredKey(array $key): array {
+        $graded = [];
+        foreach ((array)($key[self::GRADED] ?? []) as $g) {
+            $graded[TallyService::normalizeText((string)$g)] = true;
+        }
+        if (isset($key['accepted']) && is_array($key['accepted'])) {
+            $key['accepted'] = array_values(array_filter(
+                $key['accepted'],
+                static fn ($a): bool => is_string($a) && !isset($graded[TallyService::normalizeText($a)]),
+            ));
+        }
+        if (array_key_exists('rejected', $key)) {
+            $key['rejected'] = [];
+        }
+        unset($key[self::GRADED]);
+        return $key;
+    }
+
+    /**
+     * Field groups of a question as the composer edits them, in the order the
+     * 409 of a refused save lists the differences (EditConflictException).
+     */
+    public const EDIT_FIELDS = ['type', 'question', 'text', 'answers', 'solution', 'time', 'explanation', 'settings'];
+
+    private function editConflict(Poll $current, array $data, bool $quiz): EditConflictException {
+        $mine = clone $current;
+        $this->applyPollData($mine, $data, $quiz);
+        // Answers participants gave and the owner graded are not part of what
+        // an author writes (authoredKey): left out on both sides.
+        $graded = [];
+        foreach ((array)($current->getAnswerKeyArray()[self::GRADED] ?? []) as $g) {
+            $graded[TallyService::normalizeText((string)$g)] = true;
+        }
+        $a = self::editView($current, $graded);
+        $b = self::editView($mine, $graded);
+        $fields = array_values(array_filter(self::EDIT_FIELDS,
+            static fn (string $f): bool => json_encode($a[$f]) !== json_encode($b[$f])));
+        return new EditConflictException(
+            $this->l10n->t('Someone else saved this question while you were editing it.'),
+            $current,
+            $this->displayName($current->getUpdatedBy()),
+            $fields,
+        );
+    }
+
+    /**
+     * A question's content by field group, comparable across saves: option
+     * ids are new on every save, so labels count and a solution points at
+     * positions instead of ids.
+     *
+     * @param array<string,true> $graded normalised participant answers to leave out
+     * @return array<string,mixed>
+     */
+    private static function editView(Poll $p, array $graded): array {
+        $type = $p->getType();
+        $ids = [];
+        $answers = null;
+        $settings = null;
+        $text = null;
+        if ($type === 'scale') {
+            $settings = self::withoutIds($p->getScaleConfig());
+        } elseif ($type === 'slide') {
+            $text = $p->getSlideText();
+        } elseif ($type === 'match') {
+            $cfg = $p->getMatchConfig();
+            foreach ($cfg['items'] as $k => $o) {
+                $ids[$o['id']] = 'i' . $k;
+            }
+            foreach ($cfg['targets'] as $k => $o) {
+                $ids[$o['id']] = 't' . $k;
+            }
+            $answers = [array_column($cfg['items'], 'label'), array_column($cfg['targets'], 'label')];
+        } else {
+            $options = $p->getOptionsArray();
+            foreach ($options as $k => $o) {
+                if (is_array($o)) {
+                    $ids[(string)($o['id'] ?? '')] = '#' . $k;
+                }
+            }
+            $answers = $options === [] ? null : array_map(static fn ($o): string => is_array($o) ? (string)($o['label'] ?? '') : '', $options);
+        }
+        if ($type === 'words') {
+            $settings = $p->getMaxWords();
+        }
+        $key = $p->getAnswerKeyArray();
+        unset($key[self::GRADED], $key['rejected']);
+        if (isset($key['accepted']) && is_array($key['accepted'])) {
+            $key['accepted'] = array_values(array_filter($key['accepted'],
+                static fn ($a): bool => is_string($a) && !isset($graded[TallyService::normalizeText($a)])));
+        }
+        return [
+            'type' => $type,
+            'question' => $p->getQuestion(),
+            'text' => $text,
+            'answers' => $answers,
+            'solution' => self::mapIds([$p->getCorrectOption(), $key], $ids),
+            'time' => $p->getTimeLimit(),
+            'explanation' => $p->explanationOrEmpty(),
+            'settings' => $settings,
+        ];
+    }
+
+    private static function withoutIds(mixed $v): mixed {
+        if (!is_array($v)) {
+            return $v;
+        }
+        unset($v['id']);
+        return array_map([self::class, 'withoutIds'], $v);
+    }
+
+    /** @param array<string,string> $ids */
+    private static function mapIds(mixed $v, array $ids): mixed {
+        if (is_string($v)) {
+            return $ids[$v] ?? $v;
+        }
+        if (is_array($v)) {
+            $out = [];
+            foreach ($v as $k => $x) {
+                $out[is_string($k) && isset($ids[$k]) ? $ids[$k] : $k] = self::mapIds($x, $ids);
+            }
+            return $out;
+        }
+        return $v;
+    }
+
+    /**
+     * Display name of an edit stamp's account; null for none and for an
+     * account that no longer exists: its raw id is not shown to colleagues
+     * (the client says "Someone").
+     */
+    private function displayName(?string $uid): ?string {
+        if ($uid === null || $uid === '') {
+            return null;
+        }
+        $name = $this->users?->getDisplayName($uid);
+        return $name !== null && $name !== '' ? $name : null;
+    }
+
+    /**
+     * May a colleague with "edit" change or delete this question? Not while
+     * the owner runs it, nor once it has answers in the owner's room: an edit
+     * or a delete takes those along (updatePoll, deletePoll), and results and
+     * run control stay with the owner.
+     *
+     * @throws PollNotFoundException the question is missing or belongs to another room
+     * @throws ConflictException
+     */
+    public function assertColleagueMayChange(Room $room, int $pollId): void {
+        $poll = $this->requirePollInRoom($room, $pollId);
+        if ($room->getActivePollId() === $poll->getId()) {
+            throw new ConflictException($this->l10n->t('The owner is presenting this question right now.'));
+        }
+        if ($this->voteMapper->countByPoll($poll->getId()) > 0) {
+            throw new ConflictException($this->l10n->t('This question already has answers in the owner\'s room. Copy the deck to change it.'));
+        }
+    }
+
     public function deletePoll(Room $room, int $pollId): void {
         $poll = $this->requirePollInRoom($room, $pollId);
-        $this->voteMapper->deleteByPoll($poll->getId());
-        $this->imageService->discard($poll);
+        // The question first, then its votes: a vote written in between finds
+        // its question gone and takes itself back (VoteService::assertSameRun).
         $this->pollMapper->delete($poll);
         if ($room->getActivePollId() === $pollId) {
             $room->setActivePollId(0);
             $this->roomMapper->update($room);
         }
+        $this->voteMapper->deleteByPoll($poll->getId());
+        $this->imageService->discard($poll);
+        $this->aiTasks?->forget($room->getOwnerUid(), [$poll->getId()]);
     }
 
     /** @return Poll[] ordered deck */
@@ -545,6 +839,10 @@ class DeckService {
         $data['correctOption'] = $poll->getCorrectOption();
         $data['answerKey'] = $poll->getAnswerKeyArray();
         $data['explanation'] = $poll->explanationOrEmpty();
+        // The edit stamp: the composer sends the version back when it saves.
+        $data['version'] = $poll->getVersion();
+        $data['updatedBy'] = $this->displayName($poll->getUpdatedBy());
+        $data['updatedAt'] = $poll->getUpdatedAt();
         return $data;
     }
 
@@ -557,16 +855,26 @@ class DeckService {
         $polls = $this->deck($room);
         $data = $room->jsonSerialize();
         $data['window'] = PaceService::isSelf($room)
-            ? PaceService::windowView($room, $this->timeFactory->getTime(), count($polls))
+            // in the draft the count the window will freeze: questions only, no slides
+            ? PaceService::windowView($room, $this->timeFactory->getTime(), count(array_filter($polls, static fn (Poll $p): bool => !$p->isSlide())))
             : null;
+        // The composer warns "Saving resets the n votes of this question" only when
+        // there are some: the answers saved per question, one query for the deck.
+        // Owner view only; a colleague's sharedView does not carry it.
+        $votes = $polls === [] ? [] : $this->voteMapper->countByPolls(array_map(static fn (Poll $p): int => $p->getId(), $polls));
         $data['polls'] = array_map(
-            fn (Poll $p) => $this->ownerPoll($p),
+            fn (Poll $p) => $this->ownerPoll($p) + ['votes' => $votes[$p->getId()] ?? 0],
             $polls,
         );
         // Switch "AI help": its menu item only shows with a provider set up.
         return $data + [
             'aiHelp' => $this->moderation?->aiHelp($room) ?? false,
             'aiAvailable' => $this->moderation?->aiAvailable($room->getOwnerUid()) ?? false,
+            'reactionsOnScreen' => $this->reactions?->onScreen($room) ?? true,
+            'generatedNames' => NicknameGenerator::enabled($this->config, $room),
+            // The deck's card "Last round": when and with how many (owner only;
+            // a colleague's sharedView and the room list do not carry it).
+            'lastRound' => $polls === [] ? null : $this->voteMapper->lastRound(array_map(static fn (Poll $p): int => $p->getId(), $polls)),
         ];
     }
 
@@ -581,21 +889,53 @@ class DeckService {
     }
 
     /** Pause voting (no new votes), results are kept. */
+    /** @throws ConflictException a slide (nothing to pause or reveal) */
     public function lockPoll(Room $room, int $pollId): void {
         $poll = $this->requirePollInRoom($room, $pollId);
+        $this->assertNotSlide($poll);
         if ($poll->getStatus() === 'active') {
             $this->pollMapper->setStatus($poll->getId(), 'locked');
         }
     }
 
+    /** @throws ConflictException a slide */
     public function unlockPoll(Room $room, int $pollId): void {
         $poll = $this->requirePollInRoom($room, $pollId);
+        $this->assertNotSlide($poll);
         if ($poll->getStatus() === 'locked') {
             $this->pollMapper->setStatus($poll->getId(), 'active');
         }
     }
 
     // ── internal ────────────────────────────────────────────────────────────
+
+    /**
+     * Has the audience had this quiz question's solution in the running run?
+     * Revealed after the question ('locked'); with "Reveal at the end"
+     * 'locked' only means the time is up, nobody has seen a solution yet.
+     * Once the quiz is over (a question 'ended', the final standings), a jump
+     * to a question starts a new run on purpose: it opens again and the old
+     * final standings end (unmarkEnded). A practice run counts no points and
+     * ends in the lobby, not in final standings: its questions always open.
+     */
+    private function solutionShown(Room $room, Poll $poll): bool {
+        if ($room->getPractice()) {
+            return false;
+        }
+        foreach ($this->pollMapper->findByRoom($room->getId()) as $p) {
+            if ($p->getStatus() === 'ended') {
+                return false;
+            }
+        }
+        return !$room->getRevealAtEnd() && $poll->getStatus() === 'locked';
+    }
+
+    /** @throws ConflictException */
+    private function assertNotSlide(Poll $poll): void {
+        if ($poll->isSlide()) {
+            throw new ConflictException($this->l10n->t('A slide has nothing to reveal.'));
+        }
+    }
 
     /** @throws PollNotFoundException */
     public function requirePollInRoom(Room $room, int $pollId): Poll {

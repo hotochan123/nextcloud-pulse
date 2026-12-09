@@ -272,6 +272,9 @@ class CleanupOrphansTest extends TestCase {
             $users ?? $this->createMock(IUserManager::class),
             $config ?? $this->createMock(IConfig::class),
             $this->logger(),
+            $this->createMock(\OCA\Pulse\Service\ShareService::class),
+            $this->createMock(\OCP\IGroupManager::class),
+            $this->createMock(\OCP\IAppConfig::class),
         );
     }
 

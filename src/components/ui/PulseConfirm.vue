@@ -49,6 +49,7 @@ import PulseIcon from './PulseIcon.vue'
 
 export default {
 	name: 'PulseConfirm',
+	emits: ['confirm', 'cancel', 'alt'],
 	components: { PulseIcon },
 	props: {
 		title: { type: String, default: t('pulse', 'Are you sure?') },
@@ -66,7 +67,7 @@ export default {
 		// Safe default for destructive actions: focus on "Cancel".
 		this.$nextTick(() => { (this.$refs.cancel || this.$refs.dialog).focus() })
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		document.removeEventListener('keydown', this._onKey)
 	},
 	methods: {

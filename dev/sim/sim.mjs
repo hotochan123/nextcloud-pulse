@@ -127,6 +127,11 @@ class Beamer extends Phone {
 // are complete. Below the caps the phone shows exactly the moderator's fields.
 function sameTally(pub, mod) {
 	if (!pub || !mod || typeof pub !== 'object') return JSON.stringify(pub) === JSON.stringify(mod)
+	// The summary's share of full marks is the desk's only (the phone shows no such number).
+	if ('fullyCorrect' in mod) {
+		const { fullyCorrect: _f, ...rest } = mod
+		mod = rest
+	}
 	// The desk's own filter fields (moderation block, per-answer state) are not public.
 	if (mod.moderation || (mod.answers || []).some((x) => 'mod' in x)) {
 		const { moderation, ...rest } = mod
@@ -194,6 +199,9 @@ async function survey() {
 	const lobby = await beamer.state()
 	check(lobby.data.poll === null && lobby.data.present === 6, 'Umfrage Lobby: keine Frage, 6 dabei', { poll: lobby.data.poll, present: lobby.data.present })
 	check(!beamer.cookie, 'Beamer (spectate) bekommt kein Cookie')
+
+	const fresh = await modOk('GET', '/' + code)
+	check(fresh.lastRound === null, 'Umfrage: Deck ohne Stimmen ohne „Letzte Runde“', fresh.lastRound)
 
 	const pre = await phones[0].summary()
 	check((pre.data.items || []).length === 0 && pre.data.available === false, 'Umfrage: /summary vor dem Start ohne Fragen', (pre.data.items || []).map((it) => it.poll.question))
@@ -285,6 +293,7 @@ async function survey() {
 	const ps = await phones[0].summary()
 	const ms = await modOk('GET', '/' + code + '/summary')
 	check(ps.data.available === true && ps.data.items.length === polls.length, 'Umfrage: Gesamtauswertung mit allen gezeigten Fragen', ps.data.items?.length)
+	check(ms.every((m) => m.results.fullyCorrect === null), 'Umfrage: kein Anteil ganz richtig (fullyCorrect null)', ms.map((m) => m.results.fullyCorrect))
 	for (let i = 0; i < polls.length; i++) {
 		check(sameTally(ps.data.items[i].results, ms[i].results), `Umfrage: Handy = Moderator, Frage ${i + 1}`, [ps.data.items[i].results, ms[i].results])
 	}
@@ -294,6 +303,11 @@ async function survey() {
 	note('CSV-Zeilen: ' + csv.text.trim().split('\n').length)
 	const mine = (await modOk('GET', '')).find((r) => r.code === code)
 	check(mine && mine.pollCount === polls.length && mine.mode === 'poll', 'Meine Räume: Eintrag stimmt', mine)
+	check(mine && !('lastRound' in mine), 'Meine Räume: ohne „Letzte Runde“', mine)
+	// The deck's card "Last round": six phones voted, the newest vote is recent.
+	const played = await modOk('GET', '/' + code)
+	const lr = played.lastRound
+	check(lr && lr.participants === 6 && Math.abs(lr.at - Date.now() / 1000) < 3600, 'Umfrage: „Letzte Runde“ mit 6 Teilnehmenden', lr)
 }
 
 // ═════════════════════════ Quiz ═════════════════════════
@@ -521,6 +535,7 @@ async function quizRun({ revealAtEnd, practice, label }) {
 		}
 	}
 	const ms = await modOk('GET', '/' + code + '/summary')
+	check(ms.every((m) => Number.isInteger(m.results.fullyCorrect) && m.results.fullyCorrect >= 0 && m.results.fullyCorrect <= m.results.total), `${label}: Anteil ganz richtig je Frage zwischen 0 und der Gesamtzahl`, ms.map((m) => [m.results.fullyCorrect, m.results.total]))
 	// CSV of the moderated quiz: every question; the free text one row per
 	// answer group (used to run into a 500), the estimate with its number.
 	const csv = await request(BASE + '/api/1.0/rooms/' + code + '/export', { headers: { Authorization: AUTH, 'OCS-APIRequest': 'true' } })
@@ -572,13 +587,18 @@ async function quizTiming() {
 	check(late.status === 400, 'Quiz: Antwort nach Zeitablauf abgelehnt', late.status)
 	check((await a.state()).data.poll.status === 'active', 'Quiz: nach Zeitablauf „active“, bis der Moderator auflöst')
 	await modOk('POST', `/${code}/polls/${p1.id}/lock`)
+	// A revealed quiz question does not open again (whoever had not answered
+	// would copy the solution for full points): jumping to it only shows it.
 	await modOk('POST', '/' + code + '/current', { pollId: p1.id })
 	const r = await a.vote(p1.options[0].id)
-	check(r.status === 200, 'Quiz: nach „Wieder öffnen“ antwortbar', r.data)
+	check(r.status === 400 && (await a.state()).data.poll.status === 'locked', 'Quiz: aufgelöste Frage öffnet beim Zurückspringen nicht wieder', r.status)
+	// Editing wipes the votes: the question then runs again for everybody.
 	await modOk('PUT', `/${code}/polls/${p1.id}`, { type: 'choice', question: 'Schnell? (neu)', options: ['a', 'b', 'c'], correctIndex: 2, timeLimit: 30 })
 	check((await modOk('GET', `/${code}/polls/${p1.id}/results`)).total === 0, 'Quiz: Bearbeiten leert die Stimmen')
 	const ed = await a.state()
 	check(ed.data.hasVoted === false && ed.data.poll.status === 'active' && ed.data.poll.question === 'Schnell? (neu)', 'Quiz: nach Bearbeiten erneut antwortbar, laufend', { st: ed.data.poll.status, q: ed.data.poll.question })
+	const again = await a.vote(ed.data.poll.options[2].id)
+	check(again.status === 200, 'Quiz: nach Bearbeiten antwortbar', again.data)
 	// Edit a revealed question that is not running: the new content has never
 	// been shown and must not appear in /summary along with its solution.
 	await modOk('POST', `/${code}/polls/${p1.id}/lock`)
@@ -624,6 +644,42 @@ async function revealToggle() {
 	const late = new Phone('L', code)
 	await late.join('L')
 	check((await late.vote(p.correctOption)).status === 400, 'Toggle: keine neuen Antworten auf die geschlossene Frage')
+}
+
+// Partial credit: a multiple-answer question with the switch on. Before the
+// reveal neither the phone nor the projector learns the switch, the share or
+// the credit; after it the phone gets its share and the tally the credit,
+// the points are the share of the speed points, and the leaderboard counts
+// only the full answer as correct.
+async function partialCredit() {
+	console.log('\n=== Quiz: Teilpunkte ===')
+	const { code } = await newRoom('quiz', 'SIM Teilpunkte')
+	const p = await modOk('POST', '/' + code + '/polls', { type: 'multi', question: 'Planeten?', options: ['Mars', 'Venus', 'Erde', 'Mond'], correctIndexes: [0, 1, 2], partialCredit: true, timeLimit: 60 })
+	check(p.answerKey && p.answerKey.partial === true, 'Teilpunkte: der Schalter steht in der Lösung', p.answerKey)
+	const ids = p.options.map((o) => o.id)
+	const full = new Phone('F', code)
+	const part = new Phone('P', code)
+	const beamer = new Beamer('beamer', code)
+	await full.join('Voll')
+	await part.join('Teil')
+	await modOk('POST', '/' + code + '/current', { pollId: p.id })
+	check((await full.vote(ids.slice(0, 3))).status === 200, 'Teilpunkte: volle Antwort angenommen')
+	check((await part.vote([ids[0], ids[1], ids[3]])).status === 200, 'Teilpunkte: halbe Antwort angenommen')
+	const before = [JSON.stringify((await part.state()).data), JSON.stringify((await beamer.state()).data)]
+	check(before.every((s) => !s.includes('"partial"') && !s.includes('"share"') && !s.includes('"credit"')), 'Teilpunkte: vor der Auflösung weder Schalter noch Anteil noch Credit öffentlich')
+	await modOk('POST', `/${code}/polls/${p.id}/lock`)
+	const st = (await part.state()).data
+	// The points depend on the answer time (speed points), so only their share is fixed:
+	// a third of the speed points, which lie between 500 and 1000.
+	check(st.myResult && st.myResult.correct === false && st.myResult.share === 0.3333 && st.myResult.points >= 167 && st.myResult.points <= 333, 'Teilpunkte: Handy bekommt Anteil 1/3 und ein Drittel der Punkte', st.myResult)
+	const fr = (await full.state()).data
+	check(fr.myResult && fr.myResult.correct === true && fr.myResult.share === 1 && fr.myResult.points >= 500, 'Teilpunkte: volle Antwort volle Punkte', fr.myResult)
+	const bs = (await beamer.state()).data
+	check(bs.results && JSON.stringify(bs.results.credit) === JSON.stringify({ full: 1, partial: 1, average: 67 }), 'Teilpunkte: Beamer bekommt die Credit-Zeile', bs.results && bs.results.credit)
+	const lb = (st.leaderboard || []).find((r) => r.nickname === 'Teil')
+	check(lb && lb.correct === 0 && lb.score === st.myResult.points, 'Teilpunkte: Rangliste zählt die halbe Antwort nicht als richtig, aber ihre Punkte', lb)
+	const csv = await mod('GET', '/' + code + '/export')
+	check(csv.status === 200 && csv.text.includes('Partly right') && csv.text.includes('Fully right'), 'Teilpunkte: Ergebnis-CSV mit „Fully right“ und „Partly right“', csv.status)
 }
 
 // Skipped question: the moderator moves on without revealing. Its
@@ -919,6 +975,43 @@ async function editRunning() {
 	check(r.status === 200, 'Bearbeitet: Stimme mit den neuen IDs geht durch', r.status)
 }
 
+// Two saves of the same question that loaded the same version (edit stamp,
+// DeckService::updatePoll): exactly one goes through, the other gets 409
+// with the current question, who and when — nothing written, no vote lost.
+// Without a version the last save wins as before. Run on every database by
+// the integration run: the version is taken in one UPDATE … WHERE version = ?.
+async function editConflict() {
+	console.log('\n=== Deck: Bearbeitungskonflikt (Versionsstempel) ===')
+	const { code } = await newRoom('poll', 'SIM Conflict')
+	const p = await modOk('POST', '/' + code + '/polls', { type: 'choice', question: 'Farbe?', options: ['Rot', 'Grün'] })
+	check(p.version === 0 && typeof p.updatedBy === 'string' && p.updatedAt > 0, 'Konflikt: neue Frage trägt Version 0, wer, wann', p)
+	await modOk('POST', '/' + code + '/current', { pollId: p.id })
+	const ph = new Phone('K', code)
+	const st = await ph.state()
+	check(!!st.data.poll && !['version', 'updatedBy', 'updatedAt'].some((k) => k in st.data.poll), 'Konflikt: Stempel nicht auf der öffentlichen Seite', st.data.poll)
+	const body = (q) => ({ type: 'choice', question: q, options: ['Rot', 'Grün'], version: 0 })
+	const [a, b] = await Promise.all([
+		mod('PUT', `/${code}/polls/${p.id}`, body('Farbe A?')),
+		mod('PUT', `/${code}/polls/${p.id}`, body('Farbe B?')),
+	])
+	const statuses = [a.status, b.status].sort()
+	check(statuses[0] === 200 && statuses[1] === 409, 'Konflikt: von zwei Speicherungen derselben Version geht genau eine durch', statuses)
+	const win = a.status === 200 ? a : b
+	const lose = a.status === 200 ? b : a
+	const c = lose.data || {}
+	check(c.conflict === true && c.current && c.current.version === 1 && c.current.question === win.data.question
+		&& typeof c.updatedBy === 'string' && c.updatedAt > 0 && Array.isArray(c.fields) && c.fields.includes('question'),
+	'Konflikt: 409 mit aktueller Fassung, wer, wann, Feldern', c)
+	const stale = await mod('PUT', `/${code}/polls/${p.id}`, { ...body('Alt?'), version: 0 })
+	check(stale.status === 409 && stale.data && stale.data.conflict === true, 'Konflikt: veraltete Version bleibt 409', stale.status)
+	const fresh = await mod('PUT', `/${code}/polls/${p.id}`, { ...body('Meine Fassung?'), version: 1 })
+	check(fresh.status === 200 && fresh.data.version === 2 && fresh.data.question === 'Meine Fassung?', 'Konflikt: mit der aktuellen Version gespeichert', fresh.status)
+	const legacy = await mod('PUT', `/${code}/polls/${p.id}`, { type: 'choice', question: 'Ohne Version?', options: ['Rot', 'Grün'] })
+	check(legacy.status === 200 && legacy.data.version === 3, 'Konflikt: ohne Version gilt das Letzte wie bisher', legacy.status)
+	const bad = await mod('PUT', `/${code}/polls/${p.id}`, { ...body('x'), version: 'abc' })
+	check(bad.status === 400, 'Konflikt: unbrauchbare Version ist 400', bad.status)
+}
+
 // A question deleted in another tab, or one from another room: every
 // moderator route that looks it up answers 404 WITH its message — the message
 // tells it apart from the bare 404 of a stale route cache after a deploy — and
@@ -961,6 +1054,347 @@ async function missingQuestion() {
 	check(idsOf(deck).join() === [k1.id, k2.id].join(), 'Fehlende Frage: Reihenfolge unverändert (erst alle prüfen, dann schreiben)', idsOf(deck))
 	const theirs = (await modOk('GET', '/' + other)).polls[0] || {}
 	check(theirs.question === text.question && theirs.image === '' && !(theirs.answerKey?.accepted || []).includes('Saturn'), 'Fehlende Frage: fremde Frage unberührt (Text, Bild, Lösung)', { q: theirs.question, img: theirs.image, key: theirs.answerKey })
+}
+
+// ═════════════════════════ Audience questions (Q&A) ═════════════════════════
+// Release gate, one vote per phone, the projector, the caps, the cross-site
+// guard, and that no deck route reaches a question row (they share the table).
+async function audienceQa() {
+	console.log('\n=== Publikumsfragen (Q&A) ===')
+	const { code } = await newRoom('poll', 'SIM Q&A')
+	const q1 = await modOk('POST', '/' + code + '/polls', { type: 'choice', question: 'Läuft?', options: ['Ja', 'Nein'] })
+	const [A, B, C] = ['A', 'B', 'C'].map((n) => new Phone(n, code))
+	const beamer = new Beamer('beamer', code)
+	for (const p of [A, B, C]) await p.state()
+	await modOk('POST', '/' + code + '/current', { pollId: q1.id })
+	const msg = (r) => (r.data && r.data.message) || ''
+	const ask = (p, text, name = '') => p.req('POST', '/questions', { text, name })
+	const list = (p) => p.req('GET', '/questions')
+	const up = (p, id, on = true) => p.req('POST', '/questions/' + id + '/vote', { up: on })
+	const desk = () => modOk('GET', '/' + code + '/questions')
+	const act = (id, action) => mod('POST', '/' + code + '/questions/' + id, { action })
+
+	// The phones' /state does not change with Q&A (they never pay for it).
+	const phoneV0 = (await A.state()).data.version
+	const beamerV0 = (await beamer.state()).data.version
+
+	const r1 = await ask(A, 'Warum ist der Himmel blau? 😀', '')
+	check(r1.status === 200 && r1.data.items.length === 1 && r1.data.items[0].state === 'new' && r1.data.items[0].mine, 'Q&A: Frage gesendet, Autor sieht sie wartend', r1.data)
+	const r2 = await ask(B, 'Mit Name?', 'Bea')
+	const id1 = r1.data.items[0].id
+	const id2 = r2.data.items.find((x) => x.mine).id
+	const cList = await list(C)
+	check(cList.status === 200 && cList.data.items.length === 0, 'Q&A: fremdes Handy sieht vor der Freigabe nichts', cList.data)
+	check(!/AAAA|Bea|Himmel/.test(cList.text), 'Q&A: Liste verrät keine wartenden Fragen')
+	const d0 = await desk()
+	check(d0.items.length === 2 && d0.items.every((x) => x.state === 'new'), 'Q&A: Pult sieht beide neu', d0.items)
+	check(!JSON.stringify(d0).includes(A.cookie) && !JSON.stringify(r1.data).includes(A.cookie), 'Q&A: kein Voter-Token in Pult- oder Handy-Antwort')
+
+	check((await act(id1, 'release')).status === 200, 'Q&A: freigeben')
+	check((await act(id2, 'release')).status === 200, 'Q&A: zweite freigeben')
+	const cv = await list(C)
+	check(cv.data.items.length === 2 && cv.data.items.every((x) => x.state === 'live' && !x.mine), 'Q&A: nach Freigabe sehen alle beide', cv.data.items)
+	check(cv.data.items.find((x) => x.id === id2).name === 'Bea' && cv.data.items.find((x) => x.id === id1).name === '', 'Q&A: Name nur, wo angegeben')
+
+	// Votes: one per phone, take back, not your own, sorted by votes.
+	await up(C, id2); await up(C, id2)
+	await up(A, id2)
+	let l = (await list(C)).data.items
+	check(l[0].id === id2 && l[0].votes === 2 && l[0].voted === true, 'Q&A: eine Stimme pro Handy, nach Stimmen sortiert', l)
+	const own = await up(B, id2)
+	check(own.status === 400, 'Q&A: eigene Frage -> 400', [own.status, msg(own)])
+	await up(C, id2, false)
+	l = (await list(C)).data.items
+	check(l.find((x) => x.id === id2).votes === 1 && !l.find((x) => x.id === id2).voted, 'Q&A: Stimme zurückgenommen', l)
+	const vt = (await list(C)).data.version
+	const same = await C.req('GET', '/questions', undefined, '?v=' + encodeURIComponent(vt))
+	check(same.status === 204, 'Q&A: unveränderte Liste -> 204', same.status)
+
+	// Projector.
+	check((await act(id2, 'screen')).status === 200, 'Q&A: auf den Beamer')
+	const bs = await beamer.state()
+	check(bs.data.qa && bs.data.qa.id === id2 && bs.data.qa.name === 'Bea' && bs.data.qa.votes === 1, 'Q&A: Beamer zeigt die Frage', bs.data.qa)
+	check(bs.data.version !== beamerV0, 'Q&A: Beamer-Version ändert sich')
+	check(!('qa' in (await A.state()).data), 'Q&A: Handy-/state ohne qa-Feld')
+	check((await A.state()).data.version === phoneV0, 'Q&A: Handy-Version unverändert', phoneV0)
+	await up(C, id2)
+	const bs2 = await beamer.state(bs.data.version)
+	check(bs2.status === 200 && bs2.data.qa.votes === 2, 'Q&A: neue Stimme erreicht den Beamer (kein 204)', [bs2.status, bs2.data && bs2.data.qa])
+	await act(id1, 'screen')
+	const bs3 = await beamer.state()
+	check(bs3.data.qa.id === id1, 'Q&A: nur eine Frage auf dem Beamer', bs3.data.qa)
+	check((await desk()).items.find((x) => x.id === id2).state === 'live', 'Q&A: vorige wieder freigegeben')
+	await act(id1, 'answer')
+	check((await beamer.state()).data.qa === null, 'Q&A: beantwortet nimmt sie vom Beamer')
+	const answeredVote = await up(C, id1)
+	check(answeredVote.status === 400, 'Q&A: beantwortete Frage -> 400', answeredVote.status)
+	l = (await list(C)).data.items
+	check(l[l.length - 1].id === id1 && l[l.length - 1].state === 'answered', 'Q&A: beantwortete zuletzt', l)
+	await act(id2, 'hide')
+	check(!(await list(C)).data.items.some((x) => x.id === id2), 'Q&A: ausgeblendet weg von Handys')
+	check((await list(B)).data.items.find((x) => x.id === id2).state === 'hidden', 'Q&A: Autor sieht eigene ausgeblendete')
+	const bad = await act(id2, 'release')
+	check(bad.status === 400, 'Q&A: unpassender Übergang -> 400', bad.status)
+
+	// Caps, input, guards.
+	const long = await ask(C, 'x'.repeat(281))
+	check(long.status === 400, 'Q&A: 281 Zeichen -> 400', long.status)
+	const empty = await ask(C, '   ')
+	check(empty.status === 400, 'Q&A: leer -> 400', empty.status)
+	const hostile = await C.req('POST', '/questions', { text: { a: ['b'] }, name: [1] })
+	check(hostile.status === 400, 'Q&A: Liste statt Text -> 400, kein 500', hostile.status)
+	for (let i = 0; i < 10; i++) await ask(C, 'Frage ' + i)
+	const eleventh = await ask(C, 'eine zu viel')
+	check(eleventh.status === 429 && (await list(C)).data.mineLeft === 0, 'Q&A: elfte Frage eines Handys -> 429', [eleventh.status, msg(eleventh)])
+	const noCookie = await request(BASE + '/s/' + code + '/questions', { method: 'POST', headers: { ...XHR, 'Content-Type': 'application/json', Host: HOST_HEADER }, body: JSON.stringify({ text: 'ohne Cookie' }) })
+	check(noCookie.status === 400 && voterCookies(noCookie).length === 0, 'Q&A: ohne Cookie -> 400, kein neues Cookie', noCookie.status)
+	const cross = await request(BASE + '/s/' + code + '/questions', { method: 'POST', headers: { Cookie: A.cookieName + '=' + A.cookie, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' }, body: JSON.stringify({ text: 'fremde Seite' }) })
+	check(cross.status === 403, 'Q&A: fremde Seite -> 403', cross.status)
+	const crossVote = await request(BASE + '/s/' + code + '/questions/' + id1 + '/vote', { method: 'POST', headers: { Cookie: A.cookieName + '=' + A.cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ up: true }) })
+	check(crossVote.status === 403, 'Q&A: Stimme ohne X-Requested-With -> 403', crossVote.status)
+
+	// Another room, another owner's view: 404.
+	const { code: other } = await newRoom('poll', 'SIM Q&A fremd')
+	const foreign = await mod('POST', '/' + other + '/questions/' + id1, { action: 'hide' })
+	check(foreign.status === 404, 'Q&A: Frage eines anderen Raums -> 404', foreign.status)
+	const O = new Phone('O', other)
+	await O.state()
+	const foreignVote = await up(O, id1)
+	check(foreignVote.status === 404, 'Q&A: Stimme im falschen Raum -> 404', foreignVote.status)
+
+	// No deck route reaches a question row.
+	const deck = (await modOk('GET', '/' + code)).polls
+	check(idsOf(deck).join() === String(q1.id), 'Q&A: Deck ohne Publikumsfragen', idsOf(deck))
+	const res = await mod('GET', `/${code}/polls/${id1}/results`)
+	check(res.status === 404, 'Q&A: Ergebnisse einer Q&A-Id -> 404', res.status)
+	const cur = await mod('POST', '/' + code + '/current', { pollId: id1 })
+	check(cur.status === 404, 'Q&A: Q&A-Id als laufende Frage -> 404', cur.status)
+	const put = await mod('PUT', `/${code}/polls/${id1}`, { type: 'choice', question: 'Gekapert?', options: ['a', 'b'] })
+	check(put.status === 404, 'Q&A: Q&A-Id bearbeiten -> 404', put.status)
+	const del = await mod('DELETE', `/${code}/polls/${id1}`)
+	check(del.status === 404, 'Q&A: Q&A-Id löschen -> 404', del.status)
+	const grade = await mod('POST', `/${code}/polls/${id1}/grade`, { answer: 'x', correct: true })
+	check(grade.status === 400 && grade.status !== 500, 'Q&A: Q&A-Id bewerten -> 400', grade.status)
+	const img = await A.req('GET', `/polls/${id1}/image`)
+	check(img.status === 404, 'Q&A: Bild einer Q&A-Id -> 404', img.status)
+	const voteQa = await A.vote('Ja', false, id1)
+	check(voteQa.status === 400, 'Q&A: /vote mit Q&A-Id -> 400', voteQa.status)
+	const sum = await A.summary()
+	check(!(sum.data.items || []).some((it) => it.poll.id === id1), 'Q&A: Übersicht der Handys ohne Publikumsfragen')
+
+	// CSV after the deck.
+	await ask(A, '=1+1', '=HYPERLINK("x")')
+	const csv = await request(BASE + '/api/1.0/rooms/' + code + '/export', { headers: { Authorization: AUTH, 'OCS-APIRequest': 'true', Host: HOST_HEADER } })
+	const rows = csvRows(csv.text)
+	const qaRows = rows.filter((r) => /^Q\d+$/.test(r[0]))
+	check(qaRows.length === 13, 'Q&A: CSV listet alle Fragen', qaRows.length)
+	const row2 = qaRows.find((r) => r[1] === 'Mit Name?') || []
+	check(row2[3] === 'Bea' && row2[4] === '2', 'Q&A: CSV mit Name und Stimmen', row2)
+	check(qaRows.some((r) => r[1] === "'=1+1" && r[3] === "'=HYPERLINK(\"x\")"), 'Q&A: CSV entschärft Formeln', qaRows.slice(-1))
+
+	// Duplicate copies none; reset empties; a quiz room has them too; self-paced not.
+	const copy = await modOk('POST', '/' + code + '/duplicate')
+	created.push(copy.code)
+	check((await modOk('GET', '/' + copy.code + '/questions')).items.length === 0, 'Q&A: Duplikat ohne Publikumsfragen')
+	await modOk('POST', '/' + code + '/reset')
+	check((await desk()).items.length === 0 && (await list(A)).data.items.length === 0, 'Q&A: Leeren entfernt die Fragen')
+	const { code: quiz } = await newRoom('quiz', 'SIM Q&A Quiz')
+	const Q = new Phone('Q', quiz)
+	await Q.state()
+	await Q.join('Quinn')
+	const qq = await Q.req('POST', '/questions', { text: 'Im Quiz?' })
+	check(qq.status === 200, 'Q&A: im Live-Quiz möglich', qq.status)
+	// Ending the quiz takes a question off the projector: the final standings belong there.
+	const qid = qq.data.items.find((x) => x.mine).id
+	await modOk('POST', '/' + quiz + '/questions/' + qid, { action: 'release' })
+	await modOk('POST', '/' + quiz + '/questions/' + qid, { action: 'screen' })
+	const qb = new Beamer('qbeamer', quiz)
+	check((await qb.state()).data.qa?.id === qid, 'Q&A: Quiz-Beamer zeigt die Frage')
+	await modOk('POST', '/' + quiz + '/end')
+	check((await qb.state()).data.qa === null, 'Q&A: Quizende nimmt die Frage vom Beamer')
+	check((await modOk('GET', '/' + quiz + '/questions')).items.find((x) => x.id === qid)?.state === 'live', 'Q&A: nach Quizende wieder freigegeben')
+	const { code: self } = await newRoom('quiz', 'SIM Q&A selbst')
+	await modOk('POST', '/' + self + '/polls', QUIZ_QS[0])
+	await modOk('POST', '/' + self + '/pace', { action: 'set', pace: 'self' })
+	const S = new Phone('S', self)
+	await S.state()
+	const sq = await S.req('POST', '/questions', { text: 'Selbst?' })
+	check(sq.status === 400, 'Q&A: selbstgetaktet -> 400', sq.status)
+	const sl = await S.req('GET', '/questions')
+	check(sl.status === 200 && sl.data.available === false, 'Q&A: selbstgetaktet nicht verfügbar', sl.data)
+	// Deleting the room removes them (the code is gone, so the list is a 404).
+	await modOk('DELETE', '/' + quiz)
+	created.splice(created.indexOf(quiz), 1)
+	const goneList = await Q.req('GET', '/questions')
+	check(goneList.status === 404, 'Q&A: gelöschter Raum -> 404', goneList.status)
+}
+
+async function liveReactions() {
+	console.log('\n=== Live-Reaktionen ===')
+	const { code } = await newRoom('poll', 'SIM Reaktionen')
+	const q1 = await modOk('POST', '/' + code + '/polls', { type: 'choice', question: 'Läuft?', options: ['Ja', 'Nein'] })
+	const [A, B] = ['A', 'B'].map((n) => new Phone(n, code))
+	const beamer = new Beamer('beamer', code)
+	for (const p of [A, B]) await p.state()
+	const react = (p, kind) => p.req('POST', '/react', { kind })
+	const desk = () => modOk('GET', '/' + code + '/reactions')
+
+	// In the lobby already.
+	const phoneV0 = (await A.state()).data.version
+	const bs0 = await beamer.state()
+	check(bs0.data.reactions && bs0.data.reactions.counts.heart === 0, 'Reaktionen: Beamer bekommt die Zahlen (Schalter an)', bs0.data.reactions)
+	const r1 = await react(A, 'heart')
+	check(r1.status === 200 && r1.data.ok === true && !('counts' in r1.data) && JSON.stringify(r1.data.pressed) === '["heart"]', 'Reaktionen: senden in der Lobby, Antwort nur mit den eigenen gedrückten', [r1.status, r1.data])
+	await react(A, 'slower')
+	await react(B, 'heart')
+	const d1 = await desk()
+	check(d1.counts.heart === 2 && d1.counts.slower === 1 && d1.counts.clap === 0 && d1.onScreen === true, 'Reaktionen: Pult zählt über Handys', d1)
+	check(!JSON.stringify(d1).includes(A.cookie), 'Reaktionen: kein Voter-Token im Pult')
+	const bs1 = await beamer.state(bs0.data.version)
+	check(bs1.status === 200 && bs1.data.reactions.counts.heart === 2, 'Reaktionen: neue Reaktion erreicht den Beamer (kein 204)', [bs1.status, bs1.data && bs1.data.reactions])
+	const phone1 = (await A.state()).data
+	check(!('reactions' in phone1) && phone1.version === phoneV0, 'Reaktionen: Handy-/state ohne Zahlen, Version unverändert', phone1.version)
+	const same = await mod('GET', '/' + code + '/reactions?v=' + encodeURIComponent(d1.version))
+	check(same.status === 204, 'Reaktionen: unveränderte Pult-Zahlen -> 204', same.status)
+
+	// Each phone counts once per kind: a second tap takes it back, the projector rises only on "on".
+	const C = new Phone('C', code)
+	await C.state()
+	check(JSON.stringify((await C.req('GET', '/react')).data) === '{"pressed":[]}', 'Reaktionen: neues Handy hat nichts gedrückt')
+	await react(C, 'heart')
+	check((await desk()).counts.heart === 3, 'Reaktionen: drittes Handy zählt mit')
+	const mineC = await C.req('GET', '/react')
+	check(mineC.status === 200 && JSON.stringify(mineC.data) === '{"pressed":["heart"]}', 'Reaktionen: GET /react liefert die eigenen gedrückten', mineC.data)
+	check(JSON.stringify((await A.req('GET', '/react')).data) === '{"pressed":["heart","slower"]}', 'Reaktionen: jedes Handy sieht nur seine eigenen')
+	const back = await react(C, 'heart')
+	check(back.status === 200 && JSON.stringify(back.data.pressed) === '[]', 'Reaktionen: zweiter Tipp nimmt zurück', back.data)
+	const dBack = await desk()
+	check(dBack.counts.heart === 2, 'Reaktionen: Pult zählt Menschen, nicht Tipps', dBack.counts)
+	check((await beamer.state()).data.reactions.counts.heart === 3, 'Reaktionen: Zurücknehmen lässt auf dem Beamer nichts steigen')
+	await react(C, 'heart')
+	check((await beamer.state()).data.reactions.counts.heart === 4 && (await desk()).counts.heart === 3, 'Reaktionen: erneut an -> Beamer steigt, Pult 3')
+	const getNoCookie = await request(BASE + '/s/' + code + '/react', { headers: { ...XHR, Host: HOST_HEADER } })
+	check(getNoCookie.status === 200 && JSON.stringify(getNoCookie.data) === '{"pressed":[]}' && voterCookies(getNoCookie).length === 0, 'Reaktionen: GET /react ohne Cookie -> leer, kein Cookie', [getNoCookie.status, getNoCookie.data])
+	const getCross = await request(BASE + '/s/' + code + '/react', { headers: { Cookie: A.cookieName + '=' + A.cookie, Host: HOST_HEADER } })
+	check(getCross.status === 403, 'Reaktionen: GET /react ohne X-Requested-With -> 403', getCross.status)
+
+	// During a question as well.
+	await modOk('POST', '/' + code + '/current', { pollId: q1.id })
+	check((await react(B, 'clap')).status === 200, 'Reaktionen: senden während der Frage')
+
+	// Limit per phone: 10 in 10 s (A sent 2, B 2).
+	const statuses = []
+	for (let i = 0; i < 9; i++) statuses.push((await react(B, 'laugh')).status)
+	const over = statuses.filter((s) => s === 429).length
+	check(statuses.slice(0, 8).every((s) => s === 200) && over === 1, 'Reaktionen: elfte im Fenster -> 429', statuses)
+	const parallel = await Promise.all(Array.from({ length: 30 }, () => react(A, 'like')))
+	const okParallel = parallel.filter((r) => r.status === 200).length
+	check(okParallel <= 10 && parallel.every((r) => r.status === 200 || r.status === 429), 'Reaktionen: 30 parallele Tipps eines Handys zählen höchstens bis zur Grenze', [okParallel, [...new Set(parallel.map((r) => r.status))]])
+	check((await desk()).counts.like === okParallel % 2, 'Reaktionen: angenommene Tipps schalten genau so oft um', okParallel)
+
+	// Input and guards.
+	for (const kind of ['love', '', 'HEART']) {
+		const bad = await react(A, kind)
+		check(bad.status === 400, 'Reaktionen: unbekannte Art -> 400 (' + JSON.stringify(kind) + ')', bad.status)
+	}
+	const hostile = await A.req('POST', '/react', { kind: ['heart'] })
+	check(hostile.status === 400, 'Reaktionen: Liste statt Art -> 400, kein 500', hostile.status)
+	const noCookie = await request(BASE + '/s/' + code + '/react', { method: 'POST', headers: { ...XHR, 'Content-Type': 'application/json', Host: HOST_HEADER }, body: JSON.stringify({ kind: 'heart' }) })
+	check(noCookie.status === 400 && voterCookies(noCookie).length === 0, 'Reaktionen: ohne Cookie -> 400, kein neues Cookie', noCookie.status)
+	const cross = await request(BASE + '/s/' + code + '/react', { method: 'POST', headers: { Cookie: A.cookieName + '=' + A.cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'heart' }) })
+	check(cross.status === 403, 'Reaktionen: ohne X-Requested-With -> 403', cross.status)
+
+	// The switch "Reactions on projector".
+	const off = await mod('POST', '/' + code + '/reactions', { onScreen: false })
+	check(off.status === 200 && off.data.onScreen === false, 'Reaktionen: Schalter aus', off.data)
+	check((await modOk('GET', '/' + code)).reactionsOnScreen === false, 'Reaktionen: Raum meldet den Schalter')
+	const bOff = await beamer.state()
+	check(bOff.data.reactions === null, 'Reaktionen: aus -> Beamer ohne Reaktionen', bOff.data.reactions)
+	await new Promise((r) => setTimeout(r, 10500))
+	// the version right before the tap: the pause lets the "here" count change on its own
+	const bOffV = (await beamer.state()).data.version
+	check((await react(B, 'question')).status === 200, 'Reaktionen: neues Fenster nach 10 s')
+	const bOff2 = await beamer.state(bOffV)
+	check(bOff2.status === 204, 'Reaktionen: aus -> Reaktion ändert die Beamer-Version nicht', bOff2.status)
+	check((await desk()).counts.question >= 1, 'Reaktionen: aus -> Pult zählt weiter')
+	const badSwitch = await mod('POST', '/' + code + '/reactions', { onScreen: ['x'] })
+	check(badSwitch.status === 400, 'Reaktionen: kaputter Schalter -> 400', badSwitch.status)
+	await modOk('POST', '/' + code + '/reactions', { onScreen: true })
+	check((await beamer.state()).data.reactions.counts.question >= 1, 'Reaktionen: an -> Beamer wieder mit Zahlen')
+
+	// No deck route reaches the reaction row (created before q2, so its id is q2's minus one
+	// on a quiet instance), the deck keeps its count.
+	const q2 = await modOk('POST', '/' + code + '/polls', { type: 'choice', question: 'Zweite?', options: ['a', 'b'] })
+	const deck = (await modOk('GET', '/' + code)).polls
+	check(idsOf(deck).join() === [q1.id, q2.id].join() && deck[1].position === 1, 'Reaktionen: Deck ohne Reaktionszeile', idsOf(deck))
+	const { code: c2 } = await newRoom('poll', 'SIM Reaktionen 2')
+	const P2 = new Phone('P2', c2)
+	await P2.state()
+	await react(P2, 'heart')
+	const q3 = await modOk('POST', '/' + c2 + '/polls', { type: 'choice', question: 'Dritte?', options: ['a', 'b'] })
+	const rxId = q3.id - 1
+	check((await mod('GET', `/${c2}/polls/${rxId}/results`)).status === 404, 'Reaktionen: Ergebnisse der Reaktionszeile -> 404')
+	check((await mod('POST', '/' + c2 + '/current', { pollId: rxId })).status === 404, 'Reaktionen: Reaktionszeile als laufende Frage -> 404')
+	check((await mod('DELETE', `/${c2}/polls/${rxId}`)).status === 404, 'Reaktionen: Reaktionszeile löschen -> 404')
+	check((await P2.req('GET', `/polls/${rxId}/image`)).status === 404, 'Reaktionen: Bild der Reaktionszeile -> 404')
+	check((await P2.vote('a', false, rxId)).status === 400, 'Reaktionen: /vote mit der Reaktionszeile -> 400')
+	check(idsOf((await modOk('GET', '/' + c2)).polls).join() === String(q3.id), 'Reaktionen: zweites Deck ohne Reaktionszeile')
+
+	// Another owner's room: 404; duplicate copies none; reset empties.
+	const copy = await modOk('POST', '/' + code + '/duplicate')
+	created.push(copy.code)
+	const dc = await modOk('GET', '/' + copy.code + '/reactions')
+	check(Object.values(dc.counts).every((n) => n === 0), 'Reaktionen: Duplikat ohne Reaktionen', dc.counts)
+	await modOk('POST', '/' + code + '/reset')
+	const dr = await desk()
+	check(Object.values(dr.counts).every((n) => n === 0), 'Reaktionen: Leeren entfernt die Reaktionen', dr.counts)
+	check((await react(A, 'clap')).status === 200 && (await desk()).counts.clap === 1, 'Reaktionen: nach dem Leeren zählt es neu')
+
+	// Self-paced: none.
+	const { code: self } = await newRoom('quiz', 'SIM Reaktionen selbst')
+	await modOk('POST', '/' + self + '/polls', QUIZ_QS[0])
+	await modOk('POST', '/' + self + '/pace', { action: 'set', pace: 'self' })
+	const S = new Phone('S', self)
+	await S.state()
+	check((await react(S, 'heart')).status === 400, 'Reaktionen: selbstgetaktet -> 400')
+	check((await modOk('GET', '/' + self + '/reactions')).available === false, 'Reaktionen: selbstgetaktet nicht verfügbar')
+	check((await mod('POST', '/' + self + '/reactions', { onScreen: false })).status === 400, 'Reaktionen: Schalter selbstgetaktet -> 400')
+}
+
+// "My rooms" as rows (R1, R4): the list says honestly what a room does
+// (`state`), and carries the last round per room from one grouped query —
+// demo votes, audience questions and reactions are no round.
+async function roomListState() {
+	console.log('\n=== Meine Räume: Zustand und letzte Runde ===')
+	const listed = async (code) => ((await modOk('GET', '')) || []).find((r) => r.code === code) || {}
+	const live = await newRoom('poll', 'SIM Liste live')
+	const q = await modOk('POST', '/' + live.code + '/polls', { type: 'choice', question: 'Kaffee oder Tee?', options: ['Kaffee', 'Tee'] })
+	const idle = await newRoom('poll', 'SIM Liste leer')
+	let r = await listed(live.code)
+	check(r.state === 'idle' && r.hasResults === false && r.lastRoundAt === null && r.lastRoundParticipants === null && r.lastPresentedAt === null && r.lastUsedAt >= r.createdAt, 'Meine Räume: neuer Raum idle, ohne Runde', r)
+	await modOk('POST', '/' + live.code + '/current', { pollId: q.id })
+	r = await listed(live.code)
+	check(r.state === 'idle', 'Meine Räume: Cursor ohne Handy ist nicht „Läuft“', r.state)
+	// Demo votes alone are no round.
+	await modOk('POST', '/' + live.code + '/demo', { count: 5 })
+	r = await listed(live.code)
+	check(r.hasResults === false && r.lastRoundAt === null, 'Meine Räume: Demo-Stimmen sind keine Runde', r)
+	const A = new Phone('A', live.code)
+	const B = new Phone('B', live.code)
+	for (const p of [A, B]) { await p.state(); await p.state() }
+	await A.vote(q.options[0].id)
+	await B.vote(q.options[1].id)
+	r = await listed(live.code)
+	check(r.state === 'live' && r.lastPresentedAt > 0, 'Meine Räume: Cursor + Handys = live', r)
+	check(r.hasResults === true && r.lastRoundParticipants === 2 && r.lastRoundAt > 0 && r.lastUsedAt >= r.lastRoundAt, 'Meine Räume: letzte Runde mit 2 Teilnehmenden (ohne Demo)', r)
+	const e = await listed(idle.code)
+	check(e.state === 'idle' && e.hasResults === false && e.lastRoundParticipants === null, 'Meine Räume: der andere Raum bleibt ohne Runde (je Raum gruppiert)', e)
+	await modOk('POST', '/' + live.code + '/current', { pollId: 0 })
+	check((await listed(live.code)).state === 'idle', 'Meine Räume: ohne Cursor nicht live, auch mit Handys')
+	const pr = await newRoom('quiz', 'SIM Liste Probelauf')
+	await modOk('POST', '/' + pr.code + '/polls', QUIZ_QS[0])
+	await modOk('POST', '/' + pr.code + '/practice', { on: true })
+	check((await listed(pr.code)).state === 'practice', 'Meine Räume: Probelauf')
 }
 
 async function practiceToggle() {
@@ -1062,6 +1496,39 @@ async function liveJoinBurst() {
 	const twins = await Promise.all([0, 1, 2, 3].map((i) => new Phone('Z' + i, code).join('Zwilling')))
 	check(twins.filter((r) => r.status === 200).length === 1 && twins.filter((r) => r.status === 400).length === 3,
 		'Welle: viermal gleichzeitig „Zwilling“ -> genau einer bekommt den Namen, kein 500', twins.map((r) => r.status))
+}
+
+// "Generated nicknames": with the switch on, the server takes only names of
+// the word lists (lib/Service/nickname-words.json), unique as before; a name
+// taken before the switch went on stays; the lobby phones see the switch.
+async function generatedNicknames() {
+	console.log('\n=== Quiz: generierte Spitznamen ===')
+	const { code } = await newRoom('quiz', 'SIM Spitznamen')
+	await modOk('POST', '/' + code + '/polls', QUIZ_QS[0])
+	const early = new Phone('Früh', code)
+	check((await early.join('Anna')).status === 200, 'Spitznamen: Schalter aus -> freier Name „Anna“ geht')
+	const before = await early.state()
+	check(before.data?.generatedNames === false, 'Spitznamen: Zustand sagt generatedNames false', before.data?.generatedNames)
+	const on = await modOk('POST', '/' + code + '/nicknames', { on: true })
+	check(on.generatedNames === true, 'Spitznamen: Raumansicht des Desks sagt generatedNames true', on.generatedNames)
+	const after = await early.state(before.data?.version || '')
+	check(after.status === 200 && after.data?.generatedNames === true, 'Spitznamen: Lobby-Handy bekommt den neuen Schalter (kein 204)', after.status)
+	const free = await new Phone('Frei', code).join('Hitler')
+	check(free.status === 400, 'Spitznamen: freier Name -> 400', free.status)
+	const sneaky = await new Phone('Unsichtbar', code).join('Maple 42\u200bX')
+	check(sneaky.status === 400, 'Spitznamen: Listenname mit Zusatz -> 400', sneaky.status)
+	const code88 = await new Phone('Code', code).join('Otter 88')
+	check(code88.status === 400, 'Spitznamen: ausgelassene Zahl (88) -> 400', code88.status)
+	const first = await new Phone('G1', code).join('Otter 42')
+	check(first.status === 200, 'Spitznamen: „Otter 42“ geht', first.status)
+	const twin = await new Phone('G2', code).join('Otter 42')
+	check(twin.status === 400, 'Spitznamen: derselbe Name ein zweites Mal -> 400 (vergeben)', twin.status)
+	check((await early.join('Anna')).status === 200, 'Spitznamen: „Anna“ von vorher kommt mit ihrem Namen wieder rein')
+	check((await early.join('Anna2')).status === 400, 'Spitznamen: „Anna“ darf nicht auf einen freien Namen umbenennen')
+	const off = await modOk('POST', '/' + code + '/nicknames', { on: false })
+	check(off.generatedNames === false && (await new Phone('Danach', code).join('Ida')).status === 200, 'Spitznamen: Schalter aus -> freie Namen wieder erlaubt')
+	const poll = await newRoom('poll', 'SIM Spitznamen Umfrage')
+	check((await mod('POST', '/' + poll.code + '/nicknames', { on: true })).status === 400, 'Spitznamen: Umfrage-Raum -> 400')
 }
 
 // ═════════════════════════ Self-paced quiz ═════════════════════════
@@ -1485,6 +1952,8 @@ async function selfHomeworkOpen() {
 	const a2v = await A.vote(quizAnswer(q2, false), false, q2.id)
 	check(a2v.status === 200 && a2v.data.progress?.finished === true && a2v.data.poll?.id === q2.id, 'Hausaufgabe: letzte Frage beantwortet = fertig, auch ohne „Fertig"', a2v.data.progress)
 	check((await B.state()).data.progress?.finished === false, 'Hausaufgabe: B auf der letzten Frage, unbeantwortet -> noch nicht fertig')
+	const listedSelf = ((await modOk('GET', '')) || []).find((x) => x.code === code) || {}
+	check(listedSelf.state === 'open' && listedSelf.players === 2 && listedSelf.finished === 1 && listedSelf.lastPresentedAt === null, 'Meine Räume: Hausaufgabe offen, 1 von 2 fertig', listedSelf)
 	return { code, closesAt, A, B, polls: [q1, q2] }
 }
 
@@ -1537,7 +2006,7 @@ async function selfHomeworkFinish({ code, closesAt, A, B, polls: [q1, q2] }) {
 	const ca = await csvView(code, 'answers')
 	const ra = csvRows(ca.text)
 	const answered = (pr.players || []).reduce((a, p) => a + p.answered, 0)
-	check(ca.status === 200 && answered === 3 && ra.length === answered + 1 && ra.slice(1).every((row) => row[7] === ''), 'Hausaufgabe: CSV Antworten ohne Zeit (ohne Timer)', ra.slice(1).map((row) => row[7]))
+	check(ca.status === 200 && answered === 3 && ra.length === answered + 1 && ra.slice(1).every((row) => row[8] === ''), 'Hausaufgabe: CSV Antworten ohne Zeit (ohne Timer)', ra.slice(1).map((row) => row[8]))
 }
 
 // Self-paced practice run: verdict always immediate, never a leaderboard.
@@ -1919,16 +2388,22 @@ try {
 	await quizRun({ revealAtEnd: true, practice: true, label: 'Probelauf + am Ende' })
 	await quizTiming()
 	await revealToggle()
+	await partialCredit()
 	await skippedQuestion()
 	await wordKeys()
 	await answerFilter()
 	await aiGrouping()
 	await aiGradingSuggestion()
 	await editRunning()
+	await editConflict()
 	await missingQuestion()
+	await audienceQa()
+	await liveReactions()
 	await practiceToggle()
+	await roomListState()
 	await livePlayers()
 	await liveJoinBurst()
+	await generatedNicknames()
 	// Self-paced: open the homework first — its 90 s until the deadline
 	// run while the race and the practice run play.
 	if (await selfRoutesLoaded()) {

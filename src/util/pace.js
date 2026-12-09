@@ -317,17 +317,34 @@ export function paceCard(s) {
 }
 
 /**
+ * Which main button moves on: 'done' ("I’m done") on the last entry of the
+ * deck, 'next' ("Next") on a slide, otherwise 'nextQuestion' ("Next question").
+ * @param {boolean} last the open entry is the deck's last one
+ * @param {boolean} slide the open entry is a slide
+ * @return {'done'|'next'|'nextQuestion'}
+ */
+export function paceNextKind(last, slide) {
+	if (last) return 'done'
+	return slide ? 'next' : 'nextQuestion'
+}
+
+/**
  * May "Next question"/"I’m done" or "Skip question" be tapped
  * (specification §2.5)? Answered: only with the final verdict. Open
  * without a timer: immediately (skip). Open with a timer: only once the SERVER
  * reports the time is up — the local countdown reaches 0 up to a second
  * earlier, and before that /next would be a silent no-op.
- * @param {object} s {isPaced, progress, poll, voted, myResult, busy, nextBusy, online}
+ * @param {object} s {isPaced, progress, poll, voted, myResult, busy, nextBusy, online, armed}
+ *   armed: false right after a new entry (the double-tap guard; only slides use it)
  * @return {boolean}
  */
 export function canNext(s) {
 	if (!s || !s.isPaced || !s.progress || s.busy || s.nextBusy || !s.online) return false
 	if (!s.poll) return false
+	// A slide on the way: nothing to answer, no clock — on once armed. "Next" of a
+	// slide sits where "Next question" was a moment ago: like "Skip question", it is
+	// only armed 1.5 s after the new entry, so a double tap never skips the slide.
+	if (s.poll.type === 'slide') return s.armed !== false
 	if (s.voted) return !!(s.myResult && s.myResult.final)
 	if (s.poll.timeLimit === 0) return true
 	return !!s.progress.timeUp

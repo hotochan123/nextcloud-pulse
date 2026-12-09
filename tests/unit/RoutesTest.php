@@ -27,6 +27,8 @@ class RoutesTest extends TestCase {
         'code' => '[A-Za-z0-9]{6}',
         'pollId' => '\d+',
         'task' => '\d+',
+        'id' => '\d+',
+        'format' => 'csv|xlsx',
     ];
 
     /** Every route as [name, url, verb], in file order. */
@@ -36,9 +38,19 @@ class RoutesTest extends TestCase {
         ['roomApi#index', '/api/1.0/rooms', 'GET'],
         ['roomApi#create', '/api/1.0/rooms', 'POST'],
         ['roomApi#summary', '/api/1.0/rooms/{code}/summary', 'GET'],
+        ['roomApi#summaryOverview', '/api/1.0/rooms/{code}/summary/overview', 'GET'],
         ['roomApi#leaderboard', '/api/1.0/rooms/{code}/leaderboard', 'GET'],
         ['roomApi#exportCsv', '/api/1.0/rooms/{code}/export', 'GET'],
         ['roomApi#saveCsvToFiles', '/api/1.0/rooms/{code}/export/files', 'POST'],
+        ['deckFile#export', '/api/1.0/rooms/{code}/deck', 'GET'],
+        ['deckFile#saveToFiles', '/api/1.0/rooms/{code}/deck/files', 'POST'],
+        ['deckFile#importInto', '/api/1.0/rooms/{code}/import', 'POST'],
+        ['deckFile#preview', '/api/1.0/import/preview', 'POST'],
+        ['deckFile#importRoom', '/api/1.0/import', 'POST'],
+        ['deckFile#template', '/api/1.0/import/template.{format}', 'GET'],
+        ['deckFile#exportShared', '/api/1.0/shared/{id}/deck', 'GET'],
+        ['deckFile#saveSharedToFiles', '/api/1.0/shared/{id}/deck/files', 'POST'],
+        ['deckFile#importShared', '/api/1.0/shared/{id}/import', 'POST'],
         ['roomApi#show', '/api/1.0/rooms/{code}', 'GET'],
         ['roomApi#destroy', '/api/1.0/rooms/{code}', 'DELETE'],
         ['roomApi#rename', '/api/1.0/rooms/{code}/title', 'POST'],
@@ -62,6 +74,7 @@ class RoutesTest extends TestCase {
         ['roomApi#unlockPoll', '/api/1.0/rooms/{code}/polls/{pollId}/unlock', 'POST'],
         ['roomApi#moderateAnswer', '/api/1.0/rooms/{code}/polls/{pollId}/moderate', 'POST'],
         ['roomApi#aiHelp', '/api/1.0/rooms/{code}/ai-help', 'POST'],
+        ['roomApi#nicknames', '/api/1.0/rooms/{code}/nicknames', 'POST'],
         ['roomApi#groupAnswers', '/api/1.0/rooms/{code}/polls/{pollId}/group', 'POST'],
         ['roomApi#gradeSuggestion', '/api/1.0/rooms/{code}/polls/{pollId}/grade-ai', 'POST'],
         ['roomApi#demoSeed', '/api/1.0/rooms/{code}/demo', 'POST'],
@@ -78,6 +91,25 @@ class RoutesTest extends TestCase {
         ['aiSummary#save', '/api/1.0/rooms/{code}/summary/files', 'POST'],
         ['roomApi#pace', '/api/1.0/rooms/{code}/pace', 'POST'],
         ['roomApi#progress', '/api/1.0/rooms/{code}/progress', 'GET'],
+        ['roomApi#questions', '/api/1.0/rooms/{code}/questions', 'GET'],
+        ['roomApi#question', '/api/1.0/rooms/{code}/questions/{id}', 'POST'],
+        ['roomApi#reactions', '/api/1.0/rooms/{code}/reactions', 'GET'],
+        ['roomApi#setReactions', '/api/1.0/rooms/{code}/reactions', 'POST'],
+        ['shareApi#index', '/api/1.0/rooms/{code}/shares', 'GET'],
+        ['shareApi#create', '/api/1.0/rooms/{code}/shares', 'POST'],
+        ['shareApi#update', '/api/1.0/rooms/{code}/shares/{id}', 'PUT'],
+        ['shareApi#destroy', '/api/1.0/rooms/{code}/shares/{id}', 'DELETE'],
+        ['shareApi#sharees', '/api/1.0/sharees', 'GET'],
+        ['shareApi#shared', '/api/1.0/shared', 'GET'],
+        ['shareApi#show', '/api/1.0/shared/{id}', 'GET'],
+        ['shareApi#copy', '/api/1.0/shared/{id}/copy', 'POST'],
+        ['shareApi#addPoll', '/api/1.0/shared/{id}/polls', 'POST'],
+        ['shareApi#reorder', '/api/1.0/shared/{id}/deck/order', 'POST'],
+        ['shareApi#updatePoll', '/api/1.0/shared/{id}/polls/{pollId}', 'PUT'],
+        ['shareApi#deletePoll', '/api/1.0/shared/{id}/polls/{pollId}', 'DELETE'],
+        ['shareApi#uploadImage', '/api/1.0/shared/{id}/polls/{pollId}/image', 'POST'],
+        ['shareApi#deleteImage', '/api/1.0/shared/{id}/polls/{pollId}/image', 'DELETE'],
+        ['shareApi#showImage', '/api/1.0/shared/{id}/polls/{pollId}/image', 'GET'],
         ['public#join', '/join', 'GET'],
         ['public#show', '/s/{code}', 'GET'],
         ['public#screen', '/screen/{code}', 'GET'],
@@ -89,6 +121,11 @@ class RoutesTest extends TestCase {
         ['publicVote#join', '/s/{code}/join', 'POST'],
         ['publicVote#vote', '/s/{code}/vote', 'POST'],
         ['publicVote#next', '/s/{code}/next', 'POST'],
+        ['publicVote#questions', '/s/{code}/questions', 'GET'],
+        ['publicVote#ask', '/s/{code}/questions', 'POST'],
+        ['publicVote#upvote', '/s/{code}/questions/{id}/vote', 'POST'],
+        ['publicVote#myReactions', '/s/{code}/react', 'GET'],
+        ['publicVote#react', '/s/{code}/react', 'POST'],
     ];
 
     /**
@@ -119,8 +156,8 @@ class RoutesTest extends TestCase {
             $withCode += isset($expected['code']) ? 1 : 0;
             $withPollId += isset($expected['pollId']) ? 1 : 0;
         }
-        $this->assertSame(49, $withCode, 'routes with {code}');
-        $this->assertSame(14, $withPollId, 'routes with {pollId}');
+        $this->assertSame(67, $withCode, 'routes with {code}');
+        $this->assertSame(19, $withPollId, 'routes with {pollId}');
     }
 
     public function testRouteTableIsUnchanged(): void {

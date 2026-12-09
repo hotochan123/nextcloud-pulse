@@ -9,6 +9,103 @@ this file, so every published version needs an entry here.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-09
+
+### Added
+- Import and export of decks: "Export deck" saves a room's questions, images
+  and settings as one `.pulse` file (download or into Files, never results or
+  participants); "Import a deck" and "Add questions from file" read it, as well
+  as spreadsheets (CSV/XLSX in Pulse's template or Kahoot's), GIFT and Moodle
+  XML (by category, with partial credit). A preview shows every question first
+  and names the ones that cannot go in. Quiz rooms export as Moodle XML too.
+- Partial credit in quizzes for multiple answers, ranking and matching (a
+  switch, off by default): a partly right answer earns its share of the points.
+- Shared decks: two people editing the same question no longer overwrite each
+  other unnoticed – saving shows who changed it and what differs, and you pick
+  a version. Colleagues with "Also edit" can add questions from a file.
+- Knorke boards: the answers of a revealed free-text or word-cloud question go
+  to a Knorke board as sticky notes, and AI themes as a mind map; hidden
+  answers, names and answers the AI held back stay off.
+- Nextcloud's "User migration" app carries an account's Pulse rooms (decks and
+  results) to another instance.
+- The desk hints when five or more people hold "Question" or "Slower please".
+
+### Changed
+- "My rooms" is a searchable list with filter and sort: each room in one row
+  with its state in words ("Running", "Practice run · open", …), its last round
+  and its actions. "New room" asks for a title and the type, or imports a file.
+- The deck: a new question starts with a grid of the question types, the
+  composer opens right at the question you click, rows are calmer, deleting can
+  be undone for ten seconds, and the right column shows "Last round", "Get
+  questions" and "Access". "Change" under the title opens all room settings in
+  one dialog.
+- Presenting: the desk has one main button with a sentence on what it does, a
+  task bar that counts answers to grade, AI suggestions and new audience
+  questions, the answer display that fits the question type, and the
+  leaderboard during a quiz. It says when the connection drops and comes back.
+- The summary is an overview with tiles, jump marks to every question and
+  grading of free text as a task; the AI summary copes with weaker AI models.
+- Live reactions count people, not taps: a second tap takes a reaction back.
+- Self-paced quizzes show slides as cards instead of skipping them.
+- The frontend moved to Vue 3.
+
+### Fixed
+- The projector in dark mode: poles, counts, captions and footers are readable,
+  also on a public page on a dark system; short answers beside "leading" are no
+  longer cut early, and podium names no longer break mid-word.
+- Desk, preview and answer display count the same people and seconds.
+- Many small fixes on the desk: untitled rooms, imported time limits, the join
+  link, the question field and dark-mode numbers.
+
+### Security
+- A quiz question whose solution the audience has seen stays revealed when
+  going back within a run, so late answers no longer earn points for it.
+- Shared decks follow Nextcloud's sharing settings on every use; shares to
+  deleted accounts and groups are cleaned up; a colleague cannot change a
+  question that is running or has answers; only colleagues who edit see who
+  last edited a question.
+- Tighter limits against scripted abuse: AI checks of answers, audience
+  questions, new players per address and room-code probing.
+- Spreadsheet import refuses oversized or disguised XML; question images are
+  limited to 25 megapixels.
+- CSV exports defuse formulas in every text cell.
+- The add-in shell no longer loads Microsoft's script for logged-in visitors.
+- AI tasks of a deleted or reset room are deleted; the daily AI limit can no
+  longer be passed by simultaneous starts; grading prompts resist answers that
+  address the AI.
+- Updated dependencies, no known advisories.
+
+## [0.22.0] - 2026-11-08
+
+### Added
+- Share a deck with colleagues: "Share with colleagues" in a room's menu shares
+  it with Nextcloud users or groups, each with the right "Use and copy" or "Also
+  edit". Colleagues find it under "Shared with me", run it as their own room (a
+  copy in their account) and, with "Also edit", change its questions. Everybody
+  sees only the results of the rounds they ran themselves; the room code never
+  reaches a colleague. Needs a database update.
+- Live reactions in moderated polls and quizzes: phones show six reaction
+  buttons (❤️ 👍 ❓ 🐢 "Slower please", 😂, 👏) at any time, the projector lets
+  them rise briefly at random places across its width, and the desk
+  counts them. "Reactions on projector" in the desk menu keeps them off the
+  projector; a phone can send 10 reactions in 10 seconds.
+- Audience Q&A in moderated polls and quizzes: phones get a tab "Questions"
+  next to the running question to send a question (a name is optional). The
+  desk releases it before anyone else sees it; the others upvote it (one vote
+  per phone), the desk sorts by votes, puts one on the projector and marks it
+  answered. Hide and the AI check of "AI help" work as for free-text answers;
+  the CSV lists the questions with their votes.
+- Slides: a deck entry without a question, with a heading, a short text (up
+  to 500 characters) and an optional image, in polls and live quizzes. The
+  projector and the PowerPoint embed show it fitted to the screen, phones say
+  "Watch the screen"; nobody answers, no points, and results, CSV and the
+  overviews leave it out. A self-paced quiz skips slides.
+- Generated nicknames: a quiz room's menu switch "Generated nicknames" (off by
+  default). While it is on, phones joining the quiz pick one of three generated
+  names such as "Maple 42" (a word and a number) in their language (German or English) or roll
+  again, instead of typing a name, and the server accepts only such names;
+  names stay unique in the room, and players who joined before keep theirs.
+
 ## [0.21.1] - 2026-11-08
 
 Includes everything of 0.21.0, which was not published in the App Store.

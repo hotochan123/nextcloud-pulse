@@ -24,7 +24,7 @@ class TallyService {
      * @return array{type:string, total:int, results:array}
      */
     public function tally(Poll $poll, array $votes): array {
-        return match ($poll->getType()) {
+        $tally = match ($poll->getType()) {
             'words' => $this->tallyWords($poll, $votes),
             'scale' => $this->tallyScale($poll, $votes),
             'multi' => $this->tallyMulti($poll, $votes),
@@ -32,8 +32,43 @@ class TallyService {
             'match' => $this->tallyMatch($poll, $votes),
             'number' => $this->tallyNumber($poll, $votes),
             'text' => $this->tallyText($poll, $votes),
+            'slide' => ['type' => 'slide', 'total' => 0, 'results' => []],
             default => $this->tallyChoice($poll, $votes), // choice + truefalse
         };
+        if ($poll->hasPartialCredit()) {
+            $tally['credit'] = self::credit($votes);
+        }
+        return $tally;
+    }
+
+    /**
+     * Partial credit of a quiz question: how many answers were fully right,
+     * how many partly right, and the average share of all answers in whole
+     * percent. An answer given before the switch was turned on carries no
+     * share and counts by its verdict (1 or 0).
+     *
+     * @param Vote[] $votes
+     * @return array{full:int, partial:int, average:int}
+     */
+    public static function credit(array $votes): array {
+        $full = 0;
+        $partial = 0;
+        $sum = 0.0;
+        foreach ($votes as $vote) {
+            $d = json_decode($vote->getPayload(), true);
+            $d = is_array($d) ? $d : [];
+            $share = isset($d['share']) && is_numeric($d['share'])
+                ? max(0.0, min(1.0, (float)$d['share']))
+                : (!empty($d['correct']) ? 1.0 : 0.0);
+            if (!empty($d['correct'])) {
+                $full++;
+                $share = 1.0;
+            } elseif ($share > 0) {
+                $partial++;
+            }
+            $sum += $share;
+        }
+        return ['full' => $full, 'partial' => $partial, 'average' => $votes === [] ? 0 : (int)round($sum / count($votes) * 100)];
     }
 
     /**

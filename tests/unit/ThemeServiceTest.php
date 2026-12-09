@@ -303,6 +303,8 @@ class ThemeServiceTest extends TestCase {
         $this->assertStringContainsString('not "Pizza"', $prompt);
         $this->assertStringContainsString('Prefer fewer, larger themes', $prompt);
         $this->assertStringContainsString('written in German', $prompt);
+        // an answer that speaks to the AI writes no title (security audit 2026-12, L16)
+        $this->assertStringContainsString('never becomes a title', $prompt);
     }
 
     public function testAnAnswerCannotChangeTheTitleLanguage(): void {
@@ -360,8 +362,8 @@ class ThemeServiceTest extends TestCase {
         $this->assertSame('ready', $desk['state']);
         $this->assertFalse($desk['shown']);
         $this->assertSame([
-            ['title' => 'Hot', 'count' => 3, 'example' => 'Tea'],
-            ['title' => 'Cold', 'count' => 1, 'example' => 'Water'],
+            ['title' => 'Hot', 'count' => 3, 'example' => 'Tea', 'keys' => ['tea', 'coffee']],
+            ['title' => 'Cold', 'count' => 1, 'example' => 'Water', 'keys' => ['water']],
         ], $desk['themes']);
         $this->assertSame(0, $desk['ungrouped']);
         $this->assertArrayNotHasKey('order', $this->polls[7]->getModeration()['groups']);
@@ -422,6 +424,24 @@ class ThemeServiceTest extends TestCase {
         $this->assertSame(['Hot'], array_column($themes, 'title'));
     }
 
+    public function testDeskKeysHoldOnlyVisibleAnswersAndNeverGoPublic(): void {
+        $this->textPoll(['secretword', 'secretword', 'Tea', 'Water']);
+        $this->service->act($this->room(), 7, 'start');
+        $this->finish('{"themes":[{"title":"Hot","answers":[1,2]},{"title":"Cold","answers":[3]}]}');
+        $this->service->act($this->room(), 7, 'show');
+        $this->assertSame([['secretword', 'tea'], ['water']], array_column($this->desk()['themes'], 'keys'));
+
+        $this->moderation->moderate($this->room(), 7, 'secretword', 'hide');
+        $this->assertSame([['tea'], ['water']], array_column($this->desk()['themes'], 'keys'), 'a hidden answer leaves the keys');
+
+        foreach ($this->service->publicThemes($this->polls[7], $this->votes[7]) as $theme) {
+            $this->assertArrayNotHasKey('keys', $theme);
+        }
+        $poll = $this->stateService()->publicState($this->room(active: 7), 'tok-1')['poll'];
+        $this->assertStringNotContainsString('keys', (string)json_encode($poll['themes']));
+        $this->assertStringNotContainsString('secretword', (string)json_encode($poll));
+    }
+
     public function testNewAnswersAreUngroupedOnTheDesk(): void {
         $this->textPoll(['a', 'b']);
         $this->service->act($this->room(), 7, 'start');
@@ -436,7 +456,7 @@ class ThemeServiceTest extends TestCase {
         $this->service->act($this->room(), 7, 'start');
         $this->assertStringContainsString("1. \"sun\"", (string)$this->scheduled[0]->getInput()['input']);
         $this->finish('{"themes":[{"title":"Weather","answers":[1,2,3]}]}');
-        $this->assertSame([['title' => 'Weather', 'count' => 4, 'example' => 'sun']], $this->desk()['themes']);
+        $this->assertSame([['title' => 'Weather', 'count' => 4, 'example' => 'sun', 'keys' => ['sun', 'rain', 'snow']]], $this->desk()['themes']);
     }
 
     public function testAudienceSeesThemesOnlyAfterShow(): void {

@@ -74,6 +74,7 @@ const DEMO_POOL = [
 
 export default {
 	name: 'WordCloud',
+	emits: ['stats'],
 	components: { PulseIcon },
 	props: {
 		// Snapshot from the server: [{ word, count }], sorted descending.
@@ -155,7 +156,7 @@ export default {
 			.then(() => { this.settle(); if (this._demo) this.scheduleLive() })
 		this.$nextTick(() => this.settle())
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this._alive = false
 		if (this._ro) this._ro.disconnect()
 		window.removeEventListener('resize', this.scheduleRender)

@@ -7,11 +7,15 @@ declare(strict_types=1);
 
 namespace OCA\Pulse\BackgroundJob;
 
+use OCA\Pulse\AppInfo\Application;
 use OCA\Pulse\Service\PollImageService;
 use OCA\Pulse\Service\RoomService;
+use OCA\Pulse\Service\ShareService;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\BackgroundJob\TimedJob;
+use OCP\IAppConfig;
 use OCP\IConfig;
+use OCP\IGroupManager;
 use OCP\IUserManager;
 use Psr\Log\LoggerInterface;
 
@@ -32,6 +36,9 @@ use Psr\Log\LoggerInterface;
  * - rooms of accounts that no longer exist (ownerGone), whatever their
  *   presence says — left behind when an account was deleted while Pulse was
  *   disabled, and otherwise inherited by a new account with the same user ID;
+ * - shares to accounts and groups that no longer exist (sharesOfGoneTargets),
+ *   left behind the same way and otherwise inherited by a new account or
+ *   group with the same ID;
  * - image files that no question references (PollImageService::sweepOrphans).
  * Each step runs on its own: one that fails is logged and the next one
  * still runs.
@@ -50,6 +57,14 @@ class CleanupStaleRoomsJob extends TimedJob {
      * file a moment before the question row points to it.
      */
     private const ORPHAN_FILE_MIN_AGE = 60 * 60;
+    /**
+     * Days a group must be missing on every run before its shares go: a
+     * group has no login record that tells deleted from merely unavailable
+     * (the LDAP app disabled for an upgrade).
+     */
+    public const GROUP_GONE_DAYS = 7;
+    /** App config (lazy): {group ID: unix time it was first found missing}. */
+    public const GROUPS_MISSING_SINCE = 'groups_missing_since';
 
     public function __construct(
         ITimeFactory $time,
@@ -58,6 +73,9 @@ class CleanupStaleRoomsJob extends TimedJob {
         private IUserManager $userManager,
         private IConfig $config,
         private LoggerInterface $logger,
+        private ShareService $shareService,
+        private IGroupManager $groupManager,
+        private IAppConfig $appConfig,
     ) {
         parent::__construct($time);
         $this->setInterval(24 * 60 * 60);
@@ -76,6 +94,12 @@ class CleanupStaleRoomsJob extends TimedJob {
             $deleted = $this->roomService->cleanupOrphanedRooms(fn (string $uid): bool => $this->ownerGone($uid));
             if ($deleted > 0) {
                 $this->logger->info('Pulse: deleted {count} rooms of accounts that no longer exist.', ['count' => $deleted]);
+            }
+        });
+        $this->step('shares to deleted accounts and groups', function (): void {
+            $deleted = $this->sharesOfGoneTargets();
+            if ($deleted > 0) {
+                $this->logger->info('Pulse: removed the shares to {count} accounts and groups that no longer exist.', ['count' => $deleted]);
             }
         });
         $this->step('orphaned images', function (): void {
@@ -102,6 +126,35 @@ class CleanupStaleRoomsJob extends TimedJob {
             return false;
         }
         return $uid === '' || $this->config->getUserValue($uid, 'login', 'lastLogin', '') === '';
+    }
+
+    /**
+     * Remove the shares to accounts that are gone (ownerGone) and to groups
+     * missing for GROUP_GONE_DAYS. Returns how many targets lost their shares.
+     */
+    public function sharesOfGoneTargets(): int {
+        $now = $this->time->getTime();
+        $since = json_decode($this->appConfig->getValueString(Application::APP_ID, self::GROUPS_MISSING_SINCE, '{}', true), true);
+        $since = is_array($since) ? $since : [];
+        $missing = [];
+        $deleted = 0;
+        foreach ($this->shareService->targets() as [$type, $with]) {
+            if ($type === ShareService::TYPE_USER && $this->ownerGone($with)) {
+                $this->shareService->deleteForUser($with);
+                $deleted++;
+            } elseif ($type === ShareService::TYPE_GROUP && !$this->groupManager->groupExists($with)) {
+                $first = (int)($since[$with] ?? $now);
+                if ($now - $first >= self::GROUP_GONE_DAYS * 86400) {
+                    $this->shareService->deleteForGroup($with);
+                    $deleted++;
+                } else {
+                    $missing[$with] = $first;
+                }
+            }
+        }
+        // Groups that came back, or lost their shares, start from zero.
+        $this->appConfig->setValueString(Application::APP_ID, self::GROUPS_MISSING_SINCE, (string)json_encode($missing), true);
+        return $deleted;
     }
 
     private function step(string $name, callable $fn): void {

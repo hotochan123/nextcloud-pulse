@@ -67,6 +67,9 @@ class DemoService {
         } catch (DoesNotExistException) {
             throw new \InvalidArgumentException($this->l10n->t('No active question.'));
         }
+        if ($poll->isSlide()) {
+            throw new \InvalidArgumentException($this->l10n->t('This slide takes no answers.'));
+        }
 
         $isQuiz = $room->getMode() === 'quiz';
         $now = $this->timeFactory->getTime();

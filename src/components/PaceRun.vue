@@ -83,7 +83,10 @@
 				<p v-else-if="progress" class="pace-empty">{{ t('pulse', 'Nobody has joined yet — share the code.') }}</p>
 			</section>
 
-			<aside class="pace-side">
+			<!-- Where the column scrolls on its own (from 1000 px), a fade at the edge
+			     says that more lies above or below; nothing ends cut off without a hint. -->
+			<aside ref="side" class="pace-side" :class="{ 'has-more-above': sideMore.above, 'has-more-below': sideMore.below }" @scroll.passive="measureSide">
+				<div class="pace-side-fade is-top" aria-hidden="true" />
 				<!-- Right after opening, sharing the link is the main task
 				     (homework: into the class chat). Only while open. -->
 				<section v-if="state === 'open'" class="pace-card pace-join" aria-labelledby="pace-join-head">
@@ -142,6 +145,7 @@
 						</li>
 					</ol>
 				</section>
+				<div class="pace-side-fade is-bottom" aria-hidden="true" />
 			</aside>
 		</div>
 
@@ -215,6 +219,7 @@ const sumCount = (rows) => rows.reduce((acc, a) => acc + (Number(a.count) || 0),
 
 export default {
 	name: 'PaceRun',
+	emits: ['copy', 'end-practice', 'go', 'reset', 'skew', 'window', 'reload', 'room'],
 	components: { PaceOpenDialog, QrCode, ScreenPreview, TextGrading, PulseIcon, PulseMenu, PulseSegmented },
 	mixins: [progressPoll],
 	props: {
@@ -235,6 +240,7 @@ export default {
 			// "Checked just now" — this session only: {pollId, k, question, answer, count, ok}
 			checked: [],
 			checkedOpen: false, // "Checked just now" expanded
+			sideMore: { above: false, below: false }, // side column: content beyond its edges
 		}
 	},
 	computed: {
@@ -474,18 +480,40 @@ export default {
 		this.tick = setInterval(() => { this.nowSec = Math.floor(Date.now() / 1000) }, 1000)
 		// The trigger (open dialog, "Show progress", "Back to progress") disappeared with
 		// the old view — without this the focus would fall to <body>.
+		// The side column changes size with its cards (grading, preview) and the window.
+		if (typeof ResizeObserver !== 'undefined' && this.$refs.side) {
+			this.sideObserver = new ResizeObserver(() => this.measureSide())
+			this.sideObserver.observe(this.$refs.side)
+			for (const el of this.$refs.side.children) this.sideObserver.observe(el)
+		}
+		this.$nextTick(() => this.measureSide())
 		if (this.focusTitle) {
 			this.$nextTick(() => {
 				if (this.$refs.title) this.$refs.title.focus({ preventScroll: true })
 			})
 		}
 	},
-	beforeDestroy() {
+	updated() {
+		// cards come and go (grading, join): watch the new ones too
+		if (this.sideObserver && this.$refs.side) {
+			for (const el of this.$refs.side.children) this.sideObserver.observe(el)
+		}
+		this.measureSide()
+	},
+	beforeUnmount() {
 		if (this.tick) clearInterval(this.tick)
+		if (this.sideObserver) this.sideObserver.disconnect()
 	},
 	methods: {
 		t,
 		n,
+		measureSide() {
+			const el = this.$refs.side
+			if (!el) return
+			const above = el.scrollTop > 1
+			const below = el.scrollHeight - el.clientHeight - el.scrollTop > 1
+			if (above !== this.sideMore.above || below !== this.sideMore.below) this.sideMore = { above, below }
+		},
 		fmtNum,
 		fmtAgo,
 
@@ -709,7 +737,7 @@ export default {
 				await axios.post(roomApi(this.room.code, '/polls/' + group.pollId + '/grade'), { answer: sample, correct: ok }, { timeout: MOD_TIMEOUT })
 				const i = this.checked.findIndex((c) => c.pollId === group.pollId && c.answer === sample)
 				if (i >= 0) {
-					this.$set(this.checked, i, { ...this.checked[i], ok })
+					this.checked[i] = { ...this.checked[i], ok }
 				} else {
 					const row = group.rows.find((a) => a.answer === sample)
 					this.checked.unshift({ pollId: group.pollId, k: group.k, question: group.question, answer: sample, count: row ? row.count : 1, ok })
@@ -724,7 +752,7 @@ export default {
 			// next open one, otherwise to the grading heading.
 			this.$nextTick(() => {
 				if (document.activeElement && document.activeElement !== document.body) return
-				const next = this.$refs.grading && this.$refs.grading.querySelector(':scope > .pace-grade-q .tg-ok:not(:disabled)')
+				const next = this.$refs.grading && this.$refs.grading.querySelector(':scope > .pace-grade-q .tg-grade .pseg-item.is-ok:not(:disabled)')
 				if (next) next.focus()
 				else if (this.$refs.gradeHead) this.$refs.gradeHead.focus()
 			})
@@ -810,6 +838,20 @@ export default {
 
 /* Side column */
 .pace-side { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }
+/* The fades take no room (height 0, the gap cancelled) and stick to the edges
+   of the scrolling column; each shows only while content lies beyond its edge. */
+.pace-side-fade { position: sticky; z-index: 1; flex: 0 0 0; height: 0; pointer-events: none; }
+.pace-side-fade.is-top { top: 0; margin-block-end: -16px; }
+.pace-side-fade.is-bottom { bottom: 0; margin-block-start: -16px; }
+.pace-side-fade::before {
+	content: ''; position: absolute; inset-inline: 0; height: 36px;
+	opacity: 0; transition: opacity .15s;
+}
+.pace-side-fade.is-top::before { top: 0; background: linear-gradient(to bottom, var(--pulse-bg), transparent); border-block-start: 2px solid var(--pulse-border-strong); }
+.pace-side-fade.is-bottom::before { bottom: 0; background: linear-gradient(to top, var(--pulse-bg), transparent); border-block-end: 2px solid var(--pulse-border-strong); }
+.pace-side.has-more-above .pace-side-fade.is-top::before,
+.pace-side.has-more-below .pace-side-fade.is-bottom::before { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .pace-side-fade::before { transition: none; } }
 .pace-card { padding: 14px; border: 1px solid var(--pulse-border); border-radius: var(--pulse-r-card); background: var(--pulse-bg); }
 .pace-side-head { margin: 0 0 10px; font-size: 15px; font-weight: 800; }
 .pace-join-in { display: flex; align-items: center; gap: 16px; margin-block-end: 10px; }
@@ -829,10 +871,8 @@ export default {
 .pace-grade-k { flex: 0 0 auto; font-weight: 800; }
 /* The whole question, wrapped: never cut with an ellipsis. */
 .pace-grade-qtext { min-width: 0; overflow-wrap: anywhere; color: var(--pulse-text-2); }
-/* In the narrow box: the usage hint only once, the total line not at all
-   (the heading already counts). */
+/* In the narrow box: no total line (the heading already counts). */
 .pace-grading :deep(.tg-total) { display: none; }
-.pace-grade-q + .pace-grade-q :deep(.tg-hint), .pace-checked :deep(.tg-hint) { display: none; }
 .pace-checked { margin-block-start: 14px; padding-block-start: 8px; border-block-start: 1px solid var(--pulse-border); }
 .pace-checked > summary { padding: 6px 0; font-weight: 700; color: var(--pulse-text-2); cursor: pointer; }
 .pace-checked > summary:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; }
@@ -871,6 +911,7 @@ export default {
 @media (max-width: 999px) {
 	.pace-body { grid-template-columns: minmax(0, 1fr); align-content: start; overflow-y: auto; }
 	.pace-side { overflow: visible; }
+	.pace-side-fade { display: none; }
 	.pace-table-wrap { overflow-y: visible; overflow-x: auto; }
 }
 </style>

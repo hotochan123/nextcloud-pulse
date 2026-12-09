@@ -195,12 +195,26 @@
 	--w1: #FF6B77; --w2: #FFA24D; --w3: #F4C24A; --w4: #31CEB4;
 	--w5: #5B96FF; --w6: #B48CFF; --w7: #FF74B4; --w8: #4CD888;
 	--pulse-ai: #a594ff; --pulse-ai-on: #15102e;
+	/* E19: derived roles resolve where they are declared (:root). The dark blocks
+	   override --pulse-readout on a descendant (e.g. <body data-themes="dark">),
+	   so the aliases must be declared again here or they keep the light value
+	   (measured: #33465e on #171717 = 1.86:1; with this fix #c3d2e4 = 11.66:1). */
+	--pulse-meta:       var(--pulse-readout);
+	--pulse-state-done: var(--pulse-readout);
 }
 
-/* The NC default theme follows the operating system — switch to dark there as well. */
+/* The NC default theme follows the operating system — switch to dark there as well.
+   The desk (.pulse-mod), the projector (.scr) and the phone (.pulse-part) also
+   when <body data-themes=""> sits on a dark system (the public pages, the
+   classroom projector): NC's own colours turn dark there, so the Pulse roles must
+   follow. Before, only the race rows did; poles, counts, captions and footer
+   chips kept the light readout (#33465e on #171717 = 1.86:1). */
 @media (prefers-color-scheme: dark) {
 	[data-theme-default],
-	[data-themes*="default"] {
+	[data-themes*="default"],
+	[data-themes=""] .pulse-mod,
+	[data-themes=""] .scr,
+	[data-themes=""] .pulse-part {
 		--pulse-quiz:      #b57fe0;
 		--pulse-quiz-on:   #1c0a2b;
 		--pulse-quiz-soft: rgba(181, 127, 224, .20);
@@ -219,6 +233,12 @@
 		--pulse-shadow-card: 0 2px 10px rgba(0, 0, 0, .45);
 		--pulse-shadow-pop:  0 10px 34px rgba(0, 0, 0, .6);
 		--pulse-ai: #a594ff; --pulse-ai-on: #15102e;
+		/* E19: derived roles resolve where they are declared (:root). The dark blocks
+		   override --pulse-readout on a descendant (e.g. <body data-themes="dark">),
+		   so the aliases must be declared again here or they keep the light value
+		   (measured: #33465e on #171717 = 1.86:1; with this fix #c3d2e4 = 11.66:1). */
+		--pulse-meta:       var(--pulse-readout);
+		--pulse-state-done: var(--pulse-readout);
 		--w1: #FF6B77; --w2: #FFA24D; --w3: #F4C24A; --w4: #31CEB4;
 		--w5: #5B96FF; --w6: #B48CFF; --w7: #FF74B4; --w8: #4CD888;
 	}

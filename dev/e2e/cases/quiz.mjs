@@ -6,11 +6,11 @@
 // wrong except the free text, which it misspells and the moderator approves on the desk. After each reveal the
 // phones show their verdict; then the final standings on desk, projector and phones, and the CSV export with
 // the expected counts. (The moderated export has no player names; "paced" checks the name in its players CSV.)
-// "Save in Files" puts the same CSV into the folder "Pulse" of the user's files and links it; a second save gets a
+// "Export ▾ · Save CSV in Files" puts the same CSV into the folder "Pulse" of the user's files and links it; a second save gets a
 // new name with a number instead of overwriting the first.
 
 import { APP, csvRows, dav, downloadText, expect, expectNoFormula, until } from '../lib/harness.mjs'
-import { QUIZ_QS, answer, closeJoinPanel, expectEqual, menu, pickName, primary, waitQuestion } from '../lib/flows.mjs'
+import { QUIZ_QS, answer, closeJoinPanel, expectEqual, menu, pickName, primary, summaryExport, waitQuestion } from '../lib/flows.mjs'
 
 const NAME1 = '=1+1'
 const NAME2 = 'Bea'
@@ -27,11 +27,13 @@ export async function quizRoom(world, shared) {
 	return world.room('quiz', 'E2E quiz', QUIZ_QS)
 }
 
-// "rank:name" of every podium place and list row under scope, by rank (the podium shows 2–1–3 by CSS order)
+// "rank:name" of every podium place and list row under scope, by rank (the podium shows 2–1–3 by CSS order;
+// the desk shows a compact podium, one card per place, and its list as rank groups)
 const standings = (page, scope) => page.locator(scope).first().evaluate((root) => {
 	const rows = []
 	for (const c of root.querySelectorAll('.podium-col')) rows.push([c.querySelector('.riser-rank').textContent.trim(), c.querySelector('.podium-name-txt').textContent.trim()])
-	for (const r of root.querySelectorAll('.lb-row')) rows.push([r.querySelector('.lb-rank').textContent.trim(), r.querySelector('.lb-name-txt').textContent.trim()])
+	for (const c of root.querySelectorAll('.lb-pod-card')) rows.push([c.querySelector('.medal').textContent.trim(), c.querySelector('.lb-pod-name').firstChild.textContent.trim()])
+	for (const r of root.querySelectorAll('.lb-row')) rows.push([r.querySelector('.lb-rank').textContent.trim(), (r.querySelector('.lb-name-txt') || r.querySelector('.lb-names')).textContent.trim()])
 	return rows.sort((a, b) => Number(a[0]) - Number(b[0])).map((r) => r.join(':')).join('|')
 })
 const WANT = `1:${NAME1}|2:${NAME2}`
@@ -58,11 +60,11 @@ export async function quiz(world, shared) {
 		await waitQuestion(p2, q)
 		await answer(p1, q, true, { quiz: true })
 		await answer(p2, q, q.type === 'text' ? TEXT2 : false, { quiz: true })
-		await until(async () => /\b2\b/.test(await desk.locator('.mod-intake').innerText()), `desk counts 2 answers on "${q.question}"`)
+		await until(async () => /\b2\b/.test(await desk.locator('.mod-meter').innerText()), `desk counts 2 answers on "${q.question}"`)
 		await closeJoinPanel(desk)
 		if (q.type === 'text') {
-			const row = desk.locator('.mod-private .tg-row').filter({ hasText: TEXT2 })
-			await row.getByRole('button', { name: 'Mark as correct' }).click()
+			const row = desk.locator('.mod-work .tg-row').filter({ hasText: TEXT2 })
+			await row.getByRole('radio', { name: 'Correct' }).click()
 			await until(async () => (await row.getAttribute('class')).includes('is-accepted'), 'the misspelling is accepted')
 		}
 		await primary(desk, 'Reveal')
@@ -79,7 +81,7 @@ export async function quiz(world, shared) {
 	await until(async () => (await p2.locator('.big-place-n').innerText().catch(() => '')).trim() === '2', 'phone 2 is on place 2')
 
 	await menu(desk, 'Summary')
-	const [download] = await Promise.all([desk.waitForEvent('download'), desk.locator('.export-btn').click()])
+	const [download] = await Promise.all([desk.waitForEvent('download'), summaryExport(desk, 'Download CSV')])
 	const rows = csvRows(await downloadText(download))
 	expectEqual(rows[0], ['No.', 'Question', 'Type', 'Answer', 'Votes', 'Share'], 'CSV header')
 	const line = (q, a) => (rows.find((r) => r[1] === q && r[3] === a) || []).slice(4).join(';')
@@ -93,7 +95,7 @@ export async function quiz(world, shared) {
 	try {
 		for (const round of [1, 2]) {
 			const before = await desk.locator('.files-open-link').getAttribute('title').catch(() => null)
-			await desk.locator('.files-save-btn').click()
+			await summaryExport(desk, 'Save CSV in Files')
 			await until(async () => {
 				const name = await desk.locator('.files-open-link').getAttribute('title').catch(() => null)
 				return name && name !== before ? name : false

@@ -81,6 +81,28 @@ function probe(...args) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// For the page scripts below: the component whose root element is `el` (with
+// `name`: only that component). Vue 3 leaves no instance on the element in a
+// production build, only the root vnode on the app's container; the walk
+// goes down from there.
+const VM_OF = `function vmOf(el, name) {
+	let host = el
+	while (host && !host._vnode) { host = host.parentElement }
+	let best = null
+	const visit = (vnode) => {
+		if (!vnode) { return }
+		if (vnode.component) {
+			const inst = vnode.component
+			if (inst.subTree && inst.subTree.el === el && (!name || inst.type.name === name)) { best = inst.proxy }
+			visit(inst.subTree)
+			return
+		}
+		if (Array.isArray(vnode.children)) { vnode.children.forEach(visit) }
+	}
+	visit(host && host._vnode)
+	return best
+}`
+
 /* ---------------------------------------------------------------- WebDriver */
 
 async function call(method, path, body) {
@@ -251,11 +273,9 @@ async function shot(s, { name, url, open, size, waitSel, actions = [], settle = 
 	const plain = await s.script(`
 		const root = document.querySelector('.pulse-mod')
 		if (!root || root.querySelector('.mod-live, .pace-run')) { return null }
-		const bs = Array.from(root.querySelectorAll('.pulse-btn')).filter((b) => {
-			if (b.offsetParent === null) { return false }
-			const bg = getComputedStyle(b).backgroundColor
-			return bg && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(bg)
-		})
+		// Filled = the primary button (as the E2E suite counts it): since the desk
+		// redesign secondary buttons are tonal (a light grey ground), not filled.
+		const bs = Array.from(root.querySelectorAll('.pulse-btn.is-primary')).filter((b) => b.offsetParent !== null)
 		return { n: bs.length, labels: bs.map((b) => b.textContent.trim().replace(/\\s+/g, ' ')) }
 	`)
 	if (plain) {
@@ -304,14 +324,13 @@ async function shot(s, { name, url, open, size, waitSel, actions = [], settle = 
 	}
 	// Moderator: "exactly ONE filled button" (§9.9 #1) and "the private panel is
 	// not visible in fullscreen" (#6) can only be guessed from the picture. So they
-	// are counted here; filled means: its own background, not transparent.
+	// are counted here; filled means the filled variants (primary, solid danger) and visible — any own
+	// background counted the tonal ⋯ and secondary buttons too (as the e2e suite counts).
 	const mod = await s.script(`
 		const live = document.querySelector('.mod-live')
 		if (!live) { return null }
-		const filled = Array.from(live.querySelectorAll('.pulse-btn')).filter((b) => {
-			const bg = getComputedStyle(b).backgroundColor
-			return bg && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(bg)
-		})
+		const filled = Array.from(live.querySelectorAll('.pulse-btn.is-primary, .pulse-btn.is-danger.is-solid'))
+			.filter((b) => b.offsetParent !== null)
 		const p = live.querySelector('.mod-primary')
 		const bar = live.querySelector('.mod-bar')
 		const br = bar ? bar.getBoundingClientRect() : null
@@ -1213,7 +1232,8 @@ const EMBED_PACE = `
 	const st = d.querySelector('.scr-stage')
 	const over = st ? st.scrollHeight - st.clientHeight : 0
 	const scr = d.querySelector('.scr')
-	const vm = scr && scr.__vue__
+	${VM_OF}
+	const vm = scr && vmOf(scr)
 	const txt = (el) => (el ? el.textContent.trim().replace(/\\s+/g, ' ') : '')
 	// Leaderboard rows and bars the stage cuts off at the bottom — the frame clips them silently.
 	const board = Array.from(d.querySelectorAll('.pace-race-board .lb-row'))
@@ -1262,6 +1282,9 @@ async function storePass(s) {
 	// The window is taller on the outside than its content; by how much depends on the browser.
 	// Measure once and add it on; otherwise 1200×675 yields an image with a
 	// 2:1 ratio instead of 16:9, and the projector looks flatter than it is.
+	// 1200×675 is below the projector's 1280×720: it shows its "Window too small" note, which a
+	// store image must not carry. Each wall image closes it first (the note is not remembered).
+	const NO_NOTE = [{ js: 'document.querySelector(".scr-small-close")?.click()' }, { sleep: 300 }]
 	await s.size(STORE)
 	const chrome = STORE[1] - Number(await s.script('return window.innerHeight'))
 	const box = ([w, h]) => [w, h + chrome]
@@ -1270,7 +1293,7 @@ async function storePass(s) {
 	probe('state', p.code, '0', 'open')
 	await shot(s, {
 		name: 'lobby', url: `/apps/pulse/screen/${p.code}`, size: box(STORE),
-		waitSel: '.scr-lobby', note: 'Store: Lobby — Beitritt per Code und QR',
+		waitSel: '.scr-lobby', actions: NO_NOTE, note: 'Store: Lobby — Beitritt per Code und QR',
 	})
 
 	// 2. A running question. The word cloud says without words what is happening here.
@@ -1284,7 +1307,7 @@ async function storePass(s) {
 	probe('present', p.code, '50')
 	await shot(s, {
 		name: 'live-words', url: `/apps/pulse/screen/${p.code}`, size: box(STORE),
-		waitSel: '.scr-stage', note: 'Store: Wortwolke, Antworten laufen ein',
+		waitSel: '.scr-stage', actions: NO_NOTE, note: 'Store: Wortwolke, Antworten laufen ein',
 	})
 
 	// 3./4. The same question from both sides: the phone while voting, the wall
@@ -1304,7 +1327,7 @@ async function storePass(s) {
 	probe('state', p.code, String(choice.id), 'locked')
 	await shot(s, {
 		name: 'results', url: `/apps/pulse/screen/${p.code}`, size: box(STORE),
-		waitSel: '.scr-stage', note: 'Store: aufgelöstes Ergebnis auf der Wand',
+		waitSel: '.scr-stage', actions: NO_NOTE, note: 'Store: aufgelöstes Ergebnis auf der Wand',
 	})
 
 	// 5. The presenter's view: canvas preview on the left, the distribution
@@ -1322,7 +1345,7 @@ async function storePass(s) {
 	probe('end', q.code)
 	await shot(s, {
 		name: 'standings', url: `/apps/pulse/screen/${q.code}`, size: box(STORE),
-		waitSel: '.scr-final', settle: 5000, note: 'Store: Endstand des Quiz',
+		waitSel: '.scr-final', actions: NO_NOTE, settle: 5000, note: 'Store: Endstand des Quiz',
 	})
 }
 
@@ -1400,7 +1423,9 @@ async function overviewPass(s, dark) {
 		name: `ov-composer${tag}`, url: `/apps/pulse/room/${quiz.code}`, size: LAPTOP,
 		waitSel: '.pulse-mod', settle: 1500,
 		actions: [...openDeck,
-			{ js: 'document.querySelector(\'.add-btn\').click()' }, { wait: '.composer' }, { sleep: 900 }],
+			// "Add question" opens the type grid first (D10); the composer follows the pick
+			{ js: 'document.querySelector(\'.add-btn\').click()' }, { wait: '.pulse-type-grid' },
+			{ js: 'document.querySelector(\'.pulse-type[data-type="choice"]\').click()' }, { wait: '.composer' }, { sleep: 900 }],
 		note: `Übersicht: Deck mit offenem Composer${dark ? ', dunkel' : ''}`,
 	})
 }
@@ -1521,7 +1546,7 @@ const PACE_DECK = `
 		+ document.querySelectorAll('.deck-item .pulse-menu').length + ' Zeilenmenüs, '
 		+ document.querySelectorAll('.deck-item > .pulse-btn').length + ' „Show", '
 		+ document.querySelectorAll('.deck-q:disabled').length + ' gesperrte Fragen')
-	parts.push(q('.add-btn') ? '„+ Add question" da' : 'kein „+ Add question"')
+	parts.push(q('.add-btn') ? '„Add question at the end" da' : 'kein „Add question at the end"')
 	parts.push('Zeile 1 „' + txt(q('.deck-item .deck-type')) + '"')
 	return parts.join(', ')
 `
@@ -1776,7 +1801,8 @@ const PREVIEW_READY = `(() => {
 	const d = f && f.contentDocument
 	if (!d || !d.querySelector('.scr')) { return false }
 	const run = document.querySelector('.pace-run')
-	const vm = run && run.__vue__
+	${VM_OF}
+	const vm = run && vmOf(run, 'PaceRun')
 	return !(vm && vm.$options.name === 'PaceRun' && vm.state === 'open' && vm.startedCount > 0) || !!d.querySelector('.scr.is-race .pace-race')
 })()`
 // What does the preview show? Open with at least one start, it has to be the race;
@@ -1793,7 +1819,8 @@ const PREVIEW_SAYS = `((run) => {
 	const f = pv.querySelector('iframe')
 	let d = null
 	try { d = f && f.contentDocument } catch (e) { d = null }
-	const vm = run.__vue__ && run.__vue__.$options.name === 'PaceRun' ? run.__vue__ : null
+	${VM_OF}
+	const vm = vmOf(run, 'PaceRun')
 	if (!vm) { return 'Vorschau: Zustand der Laufansicht UNLESBAR' }
 	const want = vm.state === 'open' && vm.startedCount > 0
 	const shows = !(d && d.querySelector('.scr')) ? 'Beamer-Seite NICHT geladen'
@@ -2299,7 +2326,7 @@ async function paceRunClicks(s, dl) {
 	if (groups < 2) { overflow.push('Klickstrecke: weniger als zwei offene Freitext-Gruppen') }
 	await s.go(HOST + run(code))
 	await waitFor(s, ready)
-	await waitFor(s, '.pace-grading > .pace-grade-q .tg-ok')
+	await waitFor(s, '.pace-grading > .pace-grade-q .tg-grade .pseg-item.is-ok')
 	await sleep(1200)
 	await s.script(PROGRESS_WATCH)
 	await shot(s, {
@@ -2312,7 +2339,7 @@ async function paceRunClicks(s, dl) {
 	// 1. Grade: the first pending answer as correct.
 	const first = await s.script('const r = document.querySelector(".pace-grading > .pace-grade-q .tg-row"); return { sample: r.querySelector(".tg-text").textContent.trim(), count: parseInt(r.querySelector(".tg-count").textContent, 10) }')
 	const before1 = await progressOf(s, code)
-	await s.script('document.querySelector(".pace-grading > .pace-grade-q .tg-ok").click()')
+	await s.script('document.querySelector(".pace-grading > .pace-grade-q .tg-grade .pseg-item.is-ok").click()')
 	await waitForText(s, '.pace-checked > summary', /\(1\)/)
 	const key1 = await textKey(s, code)
 	const after1 = await progressOf(s, code)
@@ -2326,7 +2353,7 @@ async function paceRunClicks(s, dl) {
 	previewMarks()
 
 	// 2. Regrade: the same entry now wrong (same endpoint).
-	await s.script('document.querySelector(".pace-checked .tg-no").click()')
+	await s.script('document.querySelector(".pace-checked .tg-grade .pseg-item.is-no").click()')
 	await waitFor(s, '.pace-checked .tg-row.is-rejected')
 	const key2 = await textKey(s, code)
 	note(`Umbewerten: „${first.sample}" jetzt falsch; Server: abgelehnt ${key2.rejected.includes(first.sample) ? 'enthält sie' : 'OHNE sie'}, akzeptiert ${key2.accepted.includes(first.sample) ? 'ENTHÄLT SIE NOCH' : 'ohne sie'}`)
@@ -2499,10 +2526,9 @@ async function paceRunClicks(s, dl) {
 // progress, verdict) and for interventions the UI does not offer
 // (the late correction, §6.2 step 1).
 const PHONE_VM = `(() => {
+	${VM_OF}
 	const r = document.querySelector('.pulse-part')
-	const v = r && r.__vue__
-	if (!v) { return null }
-	return v.$options.name === 'Participant' ? v : (v.$children || []).find((c) => c.$options.name === 'Participant') || null
+	return r ? vmOf(r, 'Participant') : null
 })()`
 
 // Self-paced phone (§6.2): view, heading, hints, deadline, position,
@@ -3244,13 +3270,14 @@ async function pacePhonePass(s, dark) {
  * (question text or options anywhere in the text) and the contrast of the
  * race rows (text on fill / text on track, ≥ 4.5:1; bar against track only as
  * a number) and of the secondary texts (meta chips, legend, short URL,
- * deadline pill: the public page carries data-themes="", so Pulse's dark
- * values do not apply there). Capital letters = finding; the pass enters it
+ * deadline pill: the public page carries data-themes="", where Pulse's dark
+ * values apply on a dark system through .scr). Capital letters = finding; the pass enters it
  * into the anomalies.
  */
 const PACE_SCREEN = `
 	const root = document.querySelector('.scr')
-	const vm = root && root.__vue__
+	${VM_OF}
+	const vm = root && vmOf(root)
 	if (!vm || !vm.isPaced) { return null }
 	const txt = (el) => (el ? el.textContent.trim().replace(/\\s+/g, ' ') : '')
 	const q = (sel) => root.querySelector(sel)

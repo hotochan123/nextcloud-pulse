@@ -37,6 +37,8 @@ matching.
 - An anonymous token in a cookie discourages voting twice without identifying
   anyone; whoever clears their cookies can vote again.
 - Rooms that nobody has used for 30 days are deleted automatically.
+  Participants alone keep a room only within 180 days of its owner's last
+  use, so no room outlives that by more than 30 days.
 - AI results depend on your model. Pulse only sends prompts to the AI provider
   set up in your Nextcloud; how good drafts, filters, themes and summaries are
   depends strongly on that model. Pulse is tested with Mistral Small 4 (via
@@ -85,6 +87,9 @@ Reihenfolge und Zuordnung.
 - Ein anonymes Token im Cookie erschwert mehrfaches Abstimmen, ohne jemanden zu
   identifizieren; wer die Cookies löscht, kann erneut abstimmen.
 - Räume, die 30 Tage lang niemand genutzt hat, werden automatisch gelöscht.
+  Teilnehmende allein halten einen Raum nur bis 180 Tage nach der letzten
+  Nutzung durch die Besitzerin oder den Besitzer am Leben; länger als 30 Tage
+  darüber hinaus bleibt kein Raum.
 - KI-Ergebnisse hängen von deinem Modell ab. Pulse schickt Prompts nur an den
   KI-Anbieter, der in deiner Nextcloud eingerichtet ist; wie gut Entwürfe,
   Filter, Themen und Zusammenfassungen werden, hängt stark von diesem Modell ab.
@@ -104,7 +109,7 @@ Anbietern von Kahoot!, Mentimeter oder Slido und wird von ihnen weder
 unterstützt noch empfohlen. Die genannten Namen sind Marken ihrer jeweiligen
 Inhaber.
     ]]></description>
-    <version>0.21.1</version>
+    <version>0.23.0</version>
     <licence>AGPL-3.0-or-later</licence>
     <author homepage="https://github.com/hotochan123">hotochan123</author>
     <namespace>Pulse</namespace>

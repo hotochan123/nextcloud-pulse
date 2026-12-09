@@ -235,8 +235,8 @@ class VoterCookieTest extends PublicControllerTestCase {
             $this->assertExpired($response, 'pulse_vt');
         }
         $this->assertSame(0, $this->issued);
-        // Only the join's flood guard counts; an adopted cookie is no new token.
-        $this->assertSame(['pulse-join-5'], array_column($this->callsTo('registerAnonRequest'), 0));
+        // The join's flood guard and the known token's vote limit; an adopted cookie is no new token.
+        $this->assertSame(['pulse-join-5', 'pulse-vote-5-' . self::ANNA], array_column($this->callsTo('registerAnonRequest'), 0));
     }
 
     public function testNextWithTheHostCookieSetsNoCookie(): void {

@@ -119,15 +119,18 @@ class DeckUpdatePollTest extends TestCase {
         $this->assertSame(5000, $this->poll->getStartedAt(), 'timer restarted');
     }
 
-    public function testRunningLockedQuizQuestionStaysLocked(): void {
+    public function testRunningLockedQuizQuestionRunsAgain(): void {
         // In a quiz, locked means: answers closed, possibly already revealed.
-        // Editing does not reopen it and starts no timer.
+        // Editing wipes every vote, so it runs again for everybody on the same
+        // footing — quiz questions have no "Open again" (setCurrent keeps a
+        // revealed one revealed), so without this an edited question could
+        // never be asked again.
         $this->given('locked', 1234);
 
         $this->service->updatePoll($this->room('quiz', active: 7), 7, $this->quizData());
 
-        $this->assertSame('locked', $this->poll->getStatus());
-        $this->assertSame(1234, $this->poll->getStartedAt(), 'start time unchanged');
+        $this->assertSame('active', $this->poll->getStatus());
+        $this->assertSame(5000, $this->poll->getStartedAt(), 'timer restarted');
     }
 
     public function testRunningEndedQuizQuestionStaysEnded(): void {
@@ -188,6 +191,44 @@ class DeckUpdatePollTest extends TestCase {
 
         $this->assertSame('locked', $this->poll->getStatus());
         $this->assertSame(1234, $this->poll->getStartedAt());
+    }
+
+    public function testPartialCreditSwitchIsStoredInTheKeyOnlyWhenOn(): void {
+        $this->given('locked', 0);
+        $room = $this->room('quiz', active: 0);
+
+        $this->service->updatePoll($room, 7, ['type' => 'multi', 'question' => 'Q', 'options' => ['a', 'b'], 'correctIndexes' => [0], 'partialCredit' => true]);
+        $this->assertSame(['correct' => ['OPT1'], 'partial' => true], json_decode((string)$this->poll->getAnswerKey(), true));
+
+        $this->service->updatePoll($room, 7, ['type' => 'rank', 'question' => 'Q', 'options' => ['a', 'b'], 'partialCredit' => 'true']);
+        $this->assertTrue($this->poll->hasPartialCredit());
+
+        $this->service->updatePoll($room, 7, ['type' => 'match', 'question' => 'Q', 'pairs' => [['left' => 'a', 'right' => 'b'], ['left' => 'c', 'right' => 'd']], 'partialCredit' => true]);
+        $this->assertTrue($this->poll->hasPartialCredit());
+
+        foreach ([false, null, ['x'], 'maybe', 2] as $off) {
+            $this->service->updatePoll($room, 7, ['type' => 'multi', 'question' => 'Q', 'options' => ['a', 'b'], 'correctIndexes' => [0], 'partialCredit' => $off]);
+            $this->assertArrayNotHasKey('partial', json_decode((string)$this->poll->getAnswerKey(), true), var_export($off, true));
+        }
+
+        $this->service->updatePoll($room, 7, ['type' => 'choice', 'question' => 'Q', 'options' => ['a', 'b'], 'correctIndex' => 0, 'partialCredit' => true]);
+        $this->assertNull($this->poll->getAnswerKey(), 'choice has no partial credit');
+
+        $this->service->updatePoll($this->room('poll', active: 0), 7, ['type' => 'rank', 'question' => 'Q', 'options' => ['a', 'b'], 'partialCredit' => true]);
+        $this->assertNull($this->poll->getAnswerKey(), 'a poll has no solution and no switch');
+    }
+
+    public function testAnEditKeepsWhichAcceptedAnswersParticipantsGave(): void {
+        // otherwise saving the question once would make them the author's (security audit 2026-12, I5)
+        $this->poll->setType('text');
+        $this->poll->setAnswerKey(json_encode(['accepted' => ['Paris', 'Paname', 'Lutetia'], 'rejected' => ['Lyon'], 'graded' => ['Paname', 'Lutetia']]));
+
+        $this->service->updatePoll($this->room('quiz', active: 0), 7,
+            ['type' => 'text', 'question' => 'Capital of France?', 'answers' => ['Paris', 'paname', 'Ville lumière']]);
+
+        $key = $this->poll->getAnswerKeyArray();
+        $this->assertSame(['paname'], $key['graded']);
+        $this->assertSame(['accepted' => ['Paris', 'Ville lumière'], 'rejected' => []], DeckService::authoredKey($key));
     }
 
     private function given(string $status, int $startedAt): void {

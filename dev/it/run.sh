@@ -152,6 +152,9 @@ setup() {
 	occ config:system:set appstoreenabled --value=false --type=boolean >/dev/null
 	occ config:system:set default_language --value=en >/dev/null
 	install_app
+	# The sim creates far more rooms than a person would; on a fast database it crossed the
+	# create limit (30 per minute) and aborted with 429. No sim check tests that limit.
+	occ config:app:set pulse rate_limit_create --value=1000 --type=integer >/dev/null
 	docker exec -u www-data -e OC_PASS="$USER_PW" "$C" php occ user:add --password-from-env --display-name=Alice alice >/dev/null
 	occ user:setting alice core lang en >/dev/null
 }

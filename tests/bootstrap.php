@@ -49,7 +49,8 @@ if (!interface_exists(\Psr\Clock\ClockInterface::class, false) && is_file($psrCl
 // And PSR Log + EventDispatcher: the UserDeletedEvent listener logs, and every
 // OCP event implements StoppableEventInterface (UserDeletedListenerTest).
 // And Doctrine Deprecations: DBAL's Schema classes reference it while the
-// migrations are replayed offline (InsertColumnsTest).
+// migrations are replayed offline (InsertColumnsTest). And Symfony Console:
+// the user migration reports on an OutputInterface (PulseMigratorTest).
 // Only these namespaces, not the whole 3rdparty autoloader.
 spl_autoload_register(static function (string $class) use ($ncRoot): void {
     foreach ([
@@ -57,6 +58,7 @@ spl_autoload_register(static function (string $class) use ($ncRoot): void {
         'Doctrine\\Deprecations\\' => '/3rdparty/doctrine/deprecations/src/',
         'Symfony\\Component\\String\\' => '/3rdparty/symfony/string/',
         'Symfony\\Component\\HttpFoundation\\' => '/3rdparty/symfony/http-foundation/',
+        'Symfony\\Component\\Console\\' => '/3rdparty/symfony/console/',
         'Psr\\Log\\' => '/3rdparty/psr/log/src/',
         'Psr\\EventDispatcher\\' => '/3rdparty/psr/event-dispatcher/src/',
     ] as $prefix => $dir) {

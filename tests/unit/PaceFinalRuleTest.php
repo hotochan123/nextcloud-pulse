@@ -77,25 +77,26 @@ class PaceFinalRuleTest extends TestCase {
     // ── isFinished ─────────────────────────────────────────────────────────
 
     public function testLastQuestionAnsweredWithoutTappingDoneIsFinished(): void {
-        $this->assertTrue(PaceService::isFinished(3, $this->row(seq: 2), true, 'open'));
+        $this->assertTrue(PaceService::isFinished($this->row(seq: 2), true, 'open'));
     }
 
     public function testLastQuestionOpenWithoutVoteWithOpenWindowIsNotFinished(): void {
-        $this->assertFalse(PaceService::isFinished(3, $this->row(seq: 2), false, 'open'));
+        $this->assertFalse(PaceService::isFinished($this->row(seq: 2), false, 'open'));
     }
 
     public function testLastQuestionOpenWithoutVoteAfterCloseIsFinished(): void {
-        $this->assertTrue(PaceService::isFinished(3, $this->row(seq: 2), false, 'closed'));
-        $this->assertTrue(PaceService::isFinished(3, $this->row(seq: 2), false, 'released'));
+        $this->assertTrue(PaceService::isFinished($this->row(seq: 2), false, 'closed'));
+        $this->assertTrue(PaceService::isFinished($this->row(seq: 2), false, 'released'));
     }
 
     public function testLastQuestionLeftIsFinished(): void {
-        $this->assertTrue(PaceService::isFinished(3, $this->row(seq: 2, leftAt: self::NOW), false, 'open'));
+        $this->assertTrue(PaceService::isFinished($this->row(seq: 2, leftAt: self::NOW), false, 'open'));
     }
 
     public function testBeforeTheLastQuestionNeverFinished(): void {
-        $this->assertFalse(PaceService::isFinished(3, $this->row(seq: 1, leftAt: self::NOW), true, 'closed'));
-        $this->assertFalse(PaceService::isFinished(3, null, false, 'released'));
+        // Not reached the last question = no row of it.
+        $this->assertFalse(PaceService::isFinished(null, true, 'closed'));
+        $this->assertFalse(PaceService::isFinished(null, false, 'released'));
     }
 
     // ── afterFor ───────────────────────────────────────────────────────────

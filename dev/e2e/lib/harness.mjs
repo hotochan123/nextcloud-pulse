@@ -78,6 +78,20 @@ export async function appApi(method, path, body) {
 	return data
 }
 
+/** Knorke's API (the real app in the stack, "To Knorke board"), path below /apps/knorke. Throws on 300 and above. */
+export async function knorkeApi(method, path, body) {
+	const r = await fetch(URL_BASE + '/index.php/apps/knorke' + path, {
+		method,
+		headers: { Authorization: AUTH, 'OCS-APIRequest': 'true', 'Content-Type': 'application/json', Accept: 'application/json' },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	})
+	const text = await r.text()
+	let data = text
+	try { data = JSON.parse(text) } catch {}
+	if (r.status >= 300) throw new Error(`${method} knorke${path} -> ${r.status} ${text.slice(0, 200)}`)
+	return data
+}
+
 /**
  * The test user's own files over WebDAV, path below the user's root
  * (e.g. '/Pulse/x.csv'): GET answers the text, PUT writes body, DELETE nothing. Throws on a
@@ -238,6 +252,9 @@ export async function layoutFindings(page, root, stage = false, text = stage) {
 		const name = (el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '')
 		const visible = (el, r) => {
 			if (r.width <= 1 || r.height <= 1) return false
+			// Content of a closed <details> (and below content-visibility: hidden) is not rendered; Chromium keeps
+			// its last layout boxes, so a list opened once and closed again would still report its old place.
+			if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false
 			const cs = getComputedStyle(el)
 			return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) !== 0
 		}
@@ -365,6 +382,13 @@ export async function layoutFindings(page, root, stage = false, text = stage) {
 			}
 			// Text under aria-hidden is a deliberate second layer (the white copy of a row's text over its bar
 			// fill, StageRow) or decoration: it lies on its twin by design and is left out of the overlap check.
+			// Text that scrolls under an opaque sticky or fixed bar (the desk's control bar) is covered by it, not
+			// overlapping: a pair where exactly one text lies in such a bar is left out. Text of the same layer is checked.
+			const bars = [...top.querySelectorAll('*')].filter((el) => {
+				const cs = getComputedStyle(el)
+				return (cs.position === 'sticky' || cs.position === 'fixed') && !/rgba\(.*,\s*0\)|transparent/.test(cs.backgroundColor)
+			})
+			const barOf = (el) => bars.find((b) => b.contains(el)) || null
 			const shown = lines.filter((l) => (!l.clip || !hidden(l)) && !l.el.closest('[aria-hidden="true"]')).map((l) => ({ el: l.el, r: l.box }))
 			const pairs = new Set()
 			for (let i = 0; i < shown.length && out.length < 8; i++) {
@@ -372,6 +396,7 @@ export async function layoutFindings(page, root, stage = false, text = stage) {
 					const a = shown[i]
 					const b = shown[j]
 					if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue
+					if (barOf(a.el) !== barOf(b.el)) continue
 					const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left)
 					const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top)
 					if (w <= 2 || h <= 2) continue
@@ -641,4 +666,13 @@ export async function uploadImage(code, pollId, bytes, type = 'image/png') {
 	const text = await r.text()
 	if (r.status >= 300) throw new Error(`image upload -> ${r.status} ${text.slice(0, 200)}`)
 	return text
+}
+
+/**
+ * A raw request to the app's API as the test user, path below /apps/pulse: for binary answers (a deck file) and
+ * multipart bodies (FormData). Answers the Response; never throws on a status.
+ */
+export async function appFetch(method, path, body) {
+	const headers = { Authorization: AUTH, 'OCS-APIRequest': 'true', Accept: 'application/json' }
+	return fetch(APP + path, { method, headers, body })
 }

@@ -4,8 +4,9 @@
 // grading: the AI grading suggestion with the fake AI provider (dev/e2e/fakeai: an answer is correct when it starts
 // with the first four letters of an expected answer; an answer "failgrade" makes the task fail). A free-text quiz
 // question expecting "Berlin": the desk switches "AI help" on, phones answer "Berlln" and "Paris"; "Suggest grading
-// with AI" marks Berlln "AI: correct" and Paris "AI: wrong" while both stay open; one tap flips Paris; "Accept all"
-// grades both as correct; the moderator's cross afterwards makes Paris wrong. A failing task makes the desk say
+// with AI" marks Berlln "Suggestion: correct" and Paris "Suggestion: wrong" while both stay open; one tap flips Paris;
+// "Berlinx", graded wrong by hand, loses its suggestion; "Accept all suggestions" grades only the open rows (Berlln and
+// Paris correct, Berlinx stays wrong) and goes away; the moderator's cross afterwards makes Paris wrong. A failing task makes the desk say
 // "AI grading suggestion not available right now". The suggestion button and the proposal chips are at least 44 px
 // high on laptop and tablet, light and dark.
 
@@ -43,30 +44,36 @@ export async function grading(world) {
 
 	await answer(code, pid, 'Ann', 'Berlln')
 	await answer(code, pid, 'Ben', 'Paris')
-	await checked(code, pid, 2)
+	await answer(code, pid, 'Dan', 'Berlinx')
+	await checked(code, pid, 3)
 
 	const panel = desk.locator('.grading-suggestion')
 	const row = (text) => desk.locator('.text-grading .tg-row').filter({ hasText: text })
 	await until(() => panel.isVisible(), 'the desk offers the AI grading suggestion')
 	await panel.getByRole('button', { name: 'Suggest grading with AI' }).click()
 	await until(() => row('Berlln').locator('.tg-ai').isVisible(), 'the desk shows the proposals', 30000)
-	expectEqual((await row('Berlln').locator('.tg-ai').innerText()).trim(), 'AI: correct', 'Berlln is proposed as correct')
-	expectEqual((await row('Paris').locator('.tg-ai').innerText()).trim(), 'AI: wrong', 'Paris is proposed as wrong')
+	expectEqual((await row('Berlln').locator('.tg-ai').innerText()).trim(), 'Suggestion: correct', 'Berlln is proposed as correct')
+	expectEqual((await row('Paris').locator('.tg-ai').innerText()).trim(), 'Suggestion: wrong', 'Paris is proposed as wrong')
 	const statusOf = async () => Object.fromEntries(((await api('GET', '/' + code + '/polls/' + pid + '/results')).answers || []).map((a) => [a.sample, a.status]))
-	expectEqual(JSON.stringify(await statusOf()), JSON.stringify({ Berlln: 'pending', Paris: 'pending' }), 'nothing counts before the moderator accepts')
+	expectEqual(JSON.stringify(await statusOf()), JSON.stringify({ Berlln: 'pending', Paris: 'pending', Berlinx: 'pending' }), 'nothing counts before the moderator accepts')
 
 	await row('Paris').locator('.tg-ai').click()
-	await until(async () => (await row('Paris').locator('.tg-ai').innerText()).trim() === 'AI: correct', 'one tap flips the proposal')
-	await panel.getByRole('button', { name: 'Accept all (2)' }).click()
+	await until(async () => (await row('Paris').locator('.tg-ai').innerText()).trim() === 'Suggestion: correct', 'one tap flips the proposal')
+	// graded by hand: the row is no longer open, its suggestion goes and "Accept all" leaves it alone
+	await row('Berlinx').getByRole('radio', { name: 'Wrong' }).click()
+	await until(async () => (await row('Berlinx').getAttribute('class')).includes('is-rejected') && await row('Berlinx').locator('.tg-ai').count() === 0, 'a row graded by hand has no suggestion')
+	await panel.getByRole('button', { name: 'Accept all suggestions' }).click()
 	await until(async () => (await row('Paris').getAttribute('class')).includes('is-accepted'), '"Accept all" grades Paris')
 	expectEqual((await row('Berlln').getAttribute('class')).includes('is-accepted'), true, '"Accept all" grades Berlln')
 	expectEqual(await desk.locator('.text-grading .tg-ai').count(), 0, 'no proposal left after accepting')
-	await row('Paris').getByRole('button', { name: 'Mark as wrong' }).click()
+	expectEqual((await row('Berlinx').getAttribute('class')).includes('is-rejected'), true, '"Accept all suggestions" leaves the row graded by hand wrong')
+	expectEqual(await panel.getByRole('button', { name: 'Accept all suggestions' }).count(), 0, '"Accept all suggestions" goes once accepted')
+	await row('Paris').getByRole('radio', { name: 'Wrong' }).click()
 	await until(async () => (await row('Paris').getAttribute('class')).includes('is-rejected'), 'the cross after accepting makes Paris wrong')
 
 	// a failing task: the desk says so
 	await answer(code, pid, 'Cat', 'failgrade')
-	await checked(code, pid, 3)
+	await checked(code, pid, 4)
 	await until(() => panel.getByRole('button', { name: 'Suggest grading with AI' }).isEnabled(), 'after accepting the desk offers a new suggestion')
 	await panel.getByRole('button', { name: 'Suggest grading with AI' }).click()
 	await until(() => panel.getByText('AI grading suggestion not available right now').isVisible(), 'a failing suggestion: the desk says so', 30000)
@@ -88,7 +95,7 @@ export async function grading(world) {
 		await closeJoinPanel(p)
 		await until(async () => await p.locator('.text-grading .tg-ai').count() === 4, p.e2eLabel + ' shows four proposals')
 		await expectLayout(p, '.pulse-mod', 'grading proposals')
-		for (const loc of [p.locator('.text-grading .tg-ai').first(), p.locator('.grading-suggestion').getByRole('button', { name: 'Accept all (4)' })]) {
+		for (const loc of [p.locator('.text-grading .tg-ai').first(), p.locator('.grading-suggestion').getByRole('button', { name: 'Accept all suggestions' })]) {
 			const box = await loc.boundingBox()
 			expectEqual(!!box && box.height >= 44, true, p.e2eLabel + ': target at least 44 px high')
 		}

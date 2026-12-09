@@ -15,17 +15,21 @@ use OCA\Pulse\Service\AiDraftException;
 use OCA\Pulse\Service\ConflictException;
 use OCA\Pulse\Service\DeckService;
 use OCA\Pulse\Service\DemoService;
+use OCA\Pulse\Service\EditConflictException;
 use OCA\Pulse\Service\FilesExportException;
 use OCA\Pulse\Service\FilesExportService;
 use OCA\Pulse\Service\Input;
 use OCA\Pulse\Service\GradingSuggestionService;
 use OCA\Pulse\Service\Limits;
 use OCA\Pulse\Service\ModerationService;
+use OCA\Pulse\Service\NicknameGenerator;
 use OCA\Pulse\Service\NotOwnerException;
 use OCA\Pulse\Service\PaceService;
 use OCA\Pulse\Service\PaceStateService;
 use OCA\Pulse\Service\PollImageService;
 use OCA\Pulse\Service\PollNotFoundException;
+use OCA\Pulse\Service\QaService;
+use OCA\Pulse\Service\ReactionService;
 use OCA\Pulse\Service\RoomGoneException;
 use OCA\Pulse\Service\RoomService;
 use OCA\Pulse\Service\StateService;
@@ -41,6 +45,7 @@ use OCP\AppFramework\Http\DataDownloadResponse;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\AppFramework\Http\Response;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\IConfig;
 use OCP\IL10N;
 use OCP\IRequest;
 use OCP\IUserSession;
@@ -77,10 +82,11 @@ class RoomApiController extends Controller {
      * one request parameter each (pollParams). A new question field goes
      * here — PollParamsTest compares the list with what DeckService reads.
      */
-    private const POLL_FIELDS = [
+    public const POLL_FIELDS = [
         'type', 'question', 'options', 'maxWords', 'scaleMax', 'scaleMode', 'aspects',
         'range', 'axisX', 'axisY', 'cornerLabels', 'heatmapThreshold', 'minLabel', 'maxLabel',
-        'correctIndex', 'correctIndexes', 'target', 'tolerance', 'answers', 'pairs', 'timeLimit', 'explanation',
+        'correctIndex', 'correctIndexes', 'target', 'tolerance', 'answers', 'pairs', 'timeLimit', 'explanation', 'text',
+        'partialCredit',
     ];
 
     public function __construct(
@@ -107,6 +113,12 @@ class RoomApiController extends Controller {
         private ?ThemeService $themes = null,
         // AI grading suggestion; null only in tests that do not reach it
         private ?GradingSuggestionService $grading = null,
+        // audience questions; null only in tests that do not reach them
+        private ?QaService $qa = null,
+        // live reactions; null only in tests that do not reach them
+        private ?ReactionService $reactions = null,
+        // the switch "Generated nicknames"; null only in tests that do not reach it
+        private ?IConfig $config = null,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -121,6 +133,14 @@ class RoomApiController extends Controller {
     public function summary(string $code): JSONResponse {
         return $this->withRoom($code, function ($room) {
             return new JSONResponse($this->stateService->summary($room));
+        });
+    }
+
+    /** The summary's overview numbers: participants and slides. */
+    #[NoAdminRequired]
+    public function summaryOverview(string $code): JSONResponse {
+        return $this->withRoom($code, function ($room) {
+            return new JSONResponse($this->stateService->summaryOverview($room));
         });
     }
 
@@ -358,7 +378,7 @@ class RoomApiController extends Controller {
             return $limited;
         }
         return $this->withRoom($code, function ($room) {
-            $poll = $this->deckChange($room, fn (Room $r): Poll => $this->deckService->addPoll($r, $this->pollParams()));
+            $poll = $this->deckChange($room, fn (Room $r): Poll => $this->deckService->addPoll($r, $this->pollParams(), $this->uid()));
             return new JSONResponse($this->deckService->ownerPoll($poll), Http::STATUS_CREATED);
         }, Http::STATUS_BAD_REQUEST);
     }
@@ -366,7 +386,8 @@ class RoomApiController extends Controller {
     #[NoAdminRequired]
     public function updatePoll(string $code, int $pollId): JSONResponse {
         return $this->withRoom($code, function ($room) use ($pollId) {
-            $poll = $this->deckChange($room, fn (Room $r): Poll => $this->deckService->updatePoll($r, $pollId, $this->pollParams()));
+            $version = $this->editVersion();
+            $poll = $this->deckChange($room, fn (Room $r): Poll => $this->deckService->updatePoll($r, $pollId, $this->pollParams(), $this->uid(), $version));
             return new JSONResponse($this->deckService->ownerPoll($poll));
         }, Http::STATUS_BAD_REQUEST);
     }
@@ -572,6 +593,22 @@ class RoomApiController extends Controller {
     }
 
     /**
+     * The quiz room's switch "Generated nicknames" (NicknameGenerator). Body: { on: bool }.
+     * 400 in a poll room. Answers with the room view.
+     */
+    #[NoAdminRequired]
+    public function nicknames(string $code): JSONResponse {
+        return $this->withRoom($code, function ($room) {
+            $on = Input::flag($this->request->getParam('on')) ?? throw new \InvalidArgumentException($this->l10n->t('Invalid request.'));
+            if ($room->getMode() !== 'quiz') {
+                throw new \InvalidArgumentException($this->l10n->t('This room is not a quiz.'));
+            }
+            NicknameGenerator::set($this->config ?? throw new \LogicException('IConfig missing'), $room, $on);
+            return new JSONResponse($this->deckService->roomView($room));
+        }, Http::STATUS_BAD_REQUEST);
+    }
+
+    /**
      * "Group with AI" for a free-text or word-cloud question. Body:
      * { action: 'start'|'show'|'hide' } – start the grouping, release the
      * themes to the projector, take them back. 409 while "AI help" is off,
@@ -581,8 +618,12 @@ class RoomApiController extends Controller {
      */
     #[NoAdminRequired]
     public function groupAnswers(string $code, int $pollId): JSONResponse {
-        return $this->withRoom($code, function ($room) use ($pollId) {
-            $action = Input::str($this->request->getParam('action'));
+        $action = Input::str($this->request->getParam('action'));
+        // each start is a call to the AI provider the admin pays for
+        if ($action === 'start' && ($limited = $this->rateLimited(Limits::RATE_AI_GROUP))) {
+            return $limited;
+        }
+        return $this->withRoom($code, function ($room) use ($pollId, $action) {
             try {
                 ($this->themes ?? throw new \LogicException('ThemeService missing'))->act($room, $pollId, $action);
             } catch (AiDraftException $e) {
@@ -624,6 +665,74 @@ class RoomApiController extends Controller {
     }
 
     /**
+     * Audience questions of the room for the desk, every state, with votes
+     * and AI check. Polled with `?v=`: 204 when nothing changed.
+     */
+    #[NoAdminRequired]
+    public function questions(string $code): Response {
+        return $this->withRoom($code, function ($room) {
+            $qa = $this->qa ?? throw new \LogicException('QaService missing');
+            $version = $qa->version($room);
+            if ($unchanged = $this->notModified($version)) {
+                return $unchanged;
+            }
+            $data = $qa->deskList($room);
+            $data['version'] = $version;
+            return new JSONResponse($data);
+        });
+    }
+
+    /**
+     * An action on one audience question. Body: { action } of
+     * QaService::ACTIONS. Answers with the desk's list. A question of another
+     * room is a 404, an action that does not fit its state a 400.
+     */
+    #[NoAdminRequired]
+    public function question(string $code, int $id): JSONResponse {
+        return $this->withRoom($code, function ($room) use ($id) {
+            $qa = $this->qa ?? throw new \LogicException('QaService missing');
+            $qa->act($room, $id, Input::str($this->request->getParam('action')));
+            $version = $qa->version($room);
+            $data = $qa->deskList($room);
+            $data['version'] = $version;
+            return new JSONResponse($data);
+        }, Http::STATUS_BAD_REQUEST);
+    }
+
+    /**
+     * Live reactions of the room for the desk: counts per reaction, the
+     * projector switch and the version. Polled with `?v=`: 204 when nothing changed.
+     */
+    #[NoAdminRequired]
+    public function reactions(string $code): Response {
+        return $this->withRoom($code, function ($room) {
+            $rx = $this->reactions ?? throw new \LogicException('ReactionService missing');
+            $version = $rx->version($room);
+            if ($unchanged = $this->notModified($version)) {
+                return $unchanged;
+            }
+            return new JSONResponse($rx->desk($room));
+        });
+    }
+
+    /**
+     * The switch "Reactions on projector". Body: { onScreen: 1|0 }. Answers
+     * like reactions(). 400 in a self-paced room or without the flag.
+     */
+    #[NoAdminRequired]
+    public function setReactions(string $code): JSONResponse {
+        return $this->withRoom($code, function ($room) {
+            $rx = $this->reactions ?? throw new \LogicException('ReactionService missing');
+            $on = Input::flag($this->request->getParam('onScreen'));
+            if ($on === null) {
+                throw new \InvalidArgumentException($this->l10n->t('Invalid request.'));
+            }
+            $rx->setOnScreen($room, $on);
+            return new JSONResponse($rx->desk($room));
+        }, Http::STATUS_BAD_REQUEST);
+    }
+
+    /**
      * Generate demo/test votes for the active question (preview of the rendering
      * with many participants). Body: { count }.
      */
@@ -650,6 +759,24 @@ class RoomApiController extends Controller {
 
     private function uid(): string {
         return $this->userSession->getUser()?->getUID() ?? '';
+    }
+
+    /**
+     * The version of the question the composer loaded (edit stamp), null when
+     * not sent: then the save goes through as before.
+     *
+     * @throws \InvalidArgumentException not a whole number (400)
+     */
+    private function editVersion(): ?int {
+        $raw = $this->request->getParam('version');
+        if ($raw === null) {
+            return null;
+        }
+        $version = Input::int($raw);
+        if ($version === null) {
+            throw new \InvalidArgumentException($this->l10n->t('Invalid version.'));
+        }
+        return $version;
     }
 
     /**
@@ -727,6 +854,8 @@ class RoomApiController extends Controller {
         }
         try {
             return $fn($room);
+        } catch (EditConflictException $e) {
+            return new JSONResponse($e->body($this->deckService->ownerPoll($e->current)), Http::STATUS_CONFLICT);
         } catch (ConflictException $e) {
             return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_CONFLICT);
         } catch (RoomGoneException) {

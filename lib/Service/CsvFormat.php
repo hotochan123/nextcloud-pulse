@@ -20,11 +20,17 @@ class CsvFormat {
      * per RFC 4180, without backslash escaping (the way Excel reads it; PHP
      * 8.4 wants the escape character stated explicitly).
      *
+     * Every text cell is defused against formulas here (cell()), not only
+     * the audience's: question and option texts come from colleagues with
+     * "Also edit", imported decks and AI drafts too. A formatted number
+     * (number(), "-1.234,5") stays a number.
+     *
      * @param iterable<list<int|string>> $rows
      */
     public static function document(iterable $rows): string {
         $fh = fopen('php://temp', 'r+');
         foreach ($rows as $row) {
+            $row = array_map(static fn (int|string $v): int|string => is_string($v) && !self::isNumber($v) ? self::cell($v) : $v, $row);
             fputcsv($fh, $row, ';', '"', '');
         }
         rewind($fh);
@@ -55,7 +61,18 @@ class CsvFormat {
      * Excel would run "=HYPERLINK(…)" from a player name when opening the file.
      */
     public static function cell(string $s): string {
-        return preg_match('/^[=+\-@\t\r]/', $s) === 1 ? "'" . $s : $s;
+        return preg_match('/^[=+\-@\t\r\n\x{FF1D}\x{FF0B}\x{FF0D}\x{FF20}]/u', $s) === 1 ? "'" . $s : $s;
+    }
+
+    /**
+     * A number as number() writes it in any locale: sign, digits and group
+     * or decimal marks only, or a point "X / Y" of two. Excel reads it as
+     * text or a value, never as a formula.
+     */
+    private static function isNumber(string $s): bool {
+        $mark = '[\p{Nd} \x{00A0}\x{202F}\x{2019}\'.,\x{066B}\x{066C}]';
+        $one = '[+-]?' . $mark . '*\p{Nd}' . $mark . '*%?';
+        return preg_match('/^' . $one . '(?: \/ ' . $one . ')?$/u', $s) === 1;
     }
 
     /** Readable name of a question type for the "Type" column. */

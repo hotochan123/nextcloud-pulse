@@ -20,6 +20,7 @@
  */
 import { t, n } from './l10n.js'
 import { HEATMAP_THRESHOLD } from './format.js'
+import { PARTIAL_TYPES } from './partial-credit.js'
 
 // Per question type in ONE place: deserialization (poll -> draft) and
 // serialization+validation (draft -> body). Keeps the two composer sides
@@ -30,6 +31,15 @@ export function keptOptions(draft, body, fail) {
 	if (kept.length < 2) { fail(t('pulse', 'Please provide at least two options.')); return null }
 	body.options = kept.map((i) => draft.options[i].trim())
 	return kept
+}
+// Quiz switch "Partial credit" (multi, rank, match): the server keeps it in
+// the answer key as partial: true. Sent only when on, so a body without it is
+// the same as before the switch existed (the server then stores it off).
+function partialToDraft(key, d) {
+	d.partialCredit = !!key && key.partial === true
+}
+function partialToBody(draft, body, isQuiz) {
+	if (isQuiz && draft.partialCredit === true) body.partialCredit = true
 }
 export const QUESTION_TYPES = {
 	choice: {
@@ -55,10 +65,12 @@ export const QUESTION_TYPES = {
 		toDraft(poll, key, d) {
 			// In a quiz, the stored option order IS the solution.
 			d.options = (poll.options || []).map((o) => o.label)
+			partialToDraft(key, d)
 		},
 		toBody(draft, body, isQuiz, fail) {
 			body.options = draft.options.map((o) => o.trim()).filter(Boolean)
 			if (body.options.length < 2) fail(t('pulse', 'Please provide at least two answers.'))
+			partialToBody(draft, body, isQuiz)
 		},
 	},
 	match: {
@@ -75,6 +87,7 @@ export const QUESTION_TYPES = {
 				right: labelById[map[item.id]] !== undefined ? labelById[map[item.id]] : ((targets[i] || {}).label || ''),
 			}))
 			while (d.pairs.length < 2) d.pairs.push({ left: '', right: '' })
+			partialToDraft(key, d)
 		},
 		toBody(draft, body, isQuiz, fail) {
 			const pairs = draft.pairs
@@ -89,6 +102,7 @@ export const QUESTION_TYPES = {
 				return
 			}
 			body.pairs = pairs
+			partialToBody(draft, body, isQuiz)
 		},
 	},
 	multi: {
@@ -96,6 +110,7 @@ export const QUESTION_TYPES = {
 			d.options = (poll.options || []).map((o) => o.label)
 			const correct = key.correct || []
 			d.correctIndexes = (poll.options || []).map((o, i) => (correct.includes(o.id) ? i : -1)).filter((i) => i >= 0)
+			partialToDraft(key, d)
 		},
 		toBody(draft, body, isQuiz, fail) {
 			const kept = keptOptions(draft, body, fail)
@@ -103,6 +118,7 @@ export const QUESTION_TYPES = {
 			const idx = kept.map((orig, pos) => (draft.correctIndexes.includes(orig) ? pos : -1)).filter((pp) => pp >= 0)
 			if (!idx.length) { fail(t('pulse', 'Please mark at least one correct answer.')); return }
 			body.correctIndexes = idx
+			partialToBody(draft, body, isQuiz)
 		},
 	},
 	truefalse: {
@@ -189,34 +205,54 @@ export const QUESTION_TYPES = {
 			body.maxWords = draft.maxWords
 		},
 	},
+	// A slide: heading (the question field), text and image; no answers.
+	slide: {
+		toDraft(poll, key, d) {
+			d.text = (poll.slide && poll.slide.text) || ''
+		},
+		toBody(draft, body) {
+			body.text = (draft.text || '').trim()
+		},
+	},
 }
+
+// Types that take no answers (no time limit, no explanation, no reveal).
+export function isSlide(type) {
+	return type === 'slide'
+}
+
+// Characters of a slide's text — the same cap as DeckService::SLIDE_TEXT_MAX.
+export const SLIDE_TEXT_MAX = 500
 
 // Characters of a quiz explanation — the same cap as DeckService::EXPLANATION_MAX.
 export const EXPLANATION_MAX = 500
 
 export function emptyDraft() {
-	return { type: 'choice', question: '', options: ['', ''], maxWords: 3, scaleMax: 5, scaleMode: 'single', aspects: [{ label: '', poleLow: '', poleHigh: '' }, { label: '', poleLow: '', poleHigh: '' }, { label: '', poleLow: '', poleHigh: '' }], range: 5, axisX: { title: '', poleLow: '', poleHigh: '' }, axisY: { title: '', poleLow: '', poleHigh: '' }, cornerLabels: ['', '', '', ''], heatmapThreshold: HEATMAP_THRESHOLD, minLabel: '', maxLabel: '', imageFile: null, imagePreview: '', imageExisting: '', imageRemove: false, correctIndex: 0, correctIndexes: [], target: '', tolerance: 0, answers: [''], pairs: [{ left: '', right: '' }, { left: '', right: '' }], timeLimit: 30, explanation: '' }
+	return { type: 'choice', question: '', options: ['', ''], maxWords: 3, scaleMax: 5, scaleMode: 'single', aspects: [{ label: '', poleLow: '', poleHigh: '' }, { label: '', poleLow: '', poleHigh: '' }, { label: '', poleLow: '', poleHigh: '' }], range: 5, axisX: { title: '', poleLow: '', poleHigh: '' }, axisY: { title: '', poleLow: '', poleHigh: '' }, cornerLabels: ['', '', '', ''], heatmapThreshold: HEATMAP_THRESHOLD, minLabel: '', maxLabel: '', imageFile: null, imagePreview: '', imageExisting: '', imageRemove: false, correctIndex: 0, correctIndexes: [], partialCredit: false, target: '', tolerance: 0, answers: [''], pairs: [{ left: '', right: '' }, { left: '', right: '' }], timeLimit: 30, explanation: '', text: '' }
 }
 
-// Composer segmented control: question types per mode (§4.3, wrap-safe). The
-// server accepts exactly these (DeckService::TYPES_QUIZ / TYPES_POLL).
+// Composer type choice per mode (D10 grid, the type menu): name plus one
+// sentence each. The server accepts exactly these (DeckService::TYPES_QUIZ /
+// TYPES_POLL).
 export function typeOptionsFor(isQuiz) {
 	return isQuiz
 		? [
-			{ value: 'choice', label: t('pulse', 'Multiple choice') },
-			{ value: 'truefalse', label: t('pulse', 'True/False') },
-			{ value: 'multi', label: t('pulse', 'Multiple answers') },
-			{ value: 'number', label: t('pulse', 'Number guess') },
-			{ value: 'text', label: t('pulse', 'Free text') },
-			{ value: 'rank', label: t('pulse', 'Ranking') },
-			{ value: 'match', label: t('pulse', 'Matching') },
+			{ value: 'choice', label: t('pulse', 'Multiple choice'), hint: t('pulse', 'One answer is correct.') },
+			{ value: 'truefalse', label: t('pulse', 'True/False'), hint: t('pulse', 'Judge a statement.') },
+			{ value: 'multi', label: t('pulse', 'Multiple answers'), hint: t('pulse', 'Several answers are correct.') },
+			{ value: 'number', label: t('pulse', 'Number guess'), hint: t('pulse', 'A number, with tolerance.') },
+			{ value: 'text', label: t('pulse', 'Free text'), hint: t('pulse', 'Short answer, you grade live.') },
+			{ value: 'rank', label: t('pulse', 'Ranking'), hint: t('pulse', 'Put steps in the right order.') },
+			{ value: 'match', label: t('pulse', 'Matching'), hint: t('pulse', 'Form pairs.') },
+			{ value: 'slide', label: t('pulse', 'Slide'), hint: t('pulse', 'Heading and text, no answer.') },
 		]
 		: [
-			{ value: 'choice', label: t('pulse', 'Multiple choice') },
-			{ value: 'words', label: t('pulse', 'Word cloud') },
-			{ value: 'scale', label: t('pulse', 'Scale') },
-			{ value: 'rank', label: t('pulse', 'Ranking') },
-			{ value: 'match', label: t('pulse', 'Matching') },
+			{ value: 'choice', label: t('pulse', 'Multiple choice'), hint: t('pulse', 'Everyone picks one answer.') },
+			{ value: 'words', label: t('pulse', 'Word cloud'), hint: t('pulse', 'Short words, shown as a cloud.') },
+			{ value: 'scale', label: t('pulse', 'Scale'), hint: t('pulse', 'Rate on a scale, spectrum or compass.') },
+			{ value: 'rank', label: t('pulse', 'Ranking'), hint: t('pulse', 'Sort answers by preference.') },
+			{ value: 'match', label: t('pulse', 'Matching'), hint: t('pulse', 'Assign pairs, no right or wrong.') },
+			{ value: 'slide', label: t('pulse', 'Slide'), hint: t('pulse', 'Heading and text, no answer.') },
 		]
 }
 
@@ -225,7 +261,7 @@ export function typeTag(type) {
 	return ({
 		choice: { t: t('pulse', 'MC'), c: 'mc' }, words: { t: t('pulse', 'WC'), c: 'wc' }, scale: { t: t('pulse', 'SC'), c: 'sc' },
 		truefalse: { t: t('pulse', 'TF'), c: 'wf' }, multi: { t: t('pulse', 'MA'), c: 'ma' }, number: { t: '#', c: 'nu' }, text: { t: t('pulse', 'Tx'), c: 'tx' },
-		rank: { t: '1-2-3', c: 'rk' }, match: { t: t('pulse', 'MT'), c: 'mt' },
+		rank: { t: '1-2-3', c: 'rk' }, match: { t: t('pulse', 'MT'), c: 'mt' }, slide: { t: t('pulse', 'SL'), c: 'sl' },
 	})[type] || { t: t('pulse', 'MC'), c: 'mc' }
 }
 
@@ -239,6 +275,7 @@ export function typeLabel(type) {
 	return {
 		words: t('pulse', 'Word cloud'), scale: t('pulse', 'Scale'), truefalse: t('pulse', 'True/False'), rank: t('pulse', 'Ranking'), match: t('pulse', 'Matching'),
 		multi: t('pulse', 'Multiple answers'), number: t('pulse', 'Number guess'), text: t('pulse', 'Free text'),
+		slide: t('pulse', 'Slide'),
 	}[type] || t('pulse', 'Multiple choice')
 }
 
@@ -249,15 +286,16 @@ export function answerHint(poll) {
 		return o ? o.label : '—'
 	}
 	if (poll.type === 'choice') return t('pulse', 'Answer {letter}', { letter: correctLetter(poll) })
-	if (poll.type === 'multi') return n('pulse', '%n correct', '%n correct', ((poll.answerKey || {}).correct || []).length)
+	const partial = (poll.answerKey || {}).partial === true && PARTIAL_TYPES.includes(poll.type) ? ' · ' + t('pulse', 'partial credit') : ''
+	if (poll.type === 'multi') return n('pulse', '%n correct', '%n correct', ((poll.answerKey || {}).correct || []).length) + partial
 	if (poll.type === 'number') {
 		const k = poll.answerKey || {}
 		return '= ' + (k.target ?? '?') + (k.tolerance ? ' ±' + k.tolerance : '')
 	}
 	if (poll.type === 'text') return t('pulse', 'Free text')
 	// Ranking: the solution is the option order — a count instead of a list.
-	if (poll.type === 'rank') return n('pulse', '%n in order', '%n in order', (poll.options || []).length)
-	if (poll.type === 'match') return n('pulse', '%n pair', '%n pairs', ((poll.match || {}).items || []).length)
+	if (poll.type === 'rank') return n('pulse', '%n in order', '%n in order', (poll.options || []).length) + partial
+	if (poll.type === 'match') return n('pulse', '%n pair', '%n pairs', ((poll.match || {}).items || []).length) + partial
 	return ''
 }
 

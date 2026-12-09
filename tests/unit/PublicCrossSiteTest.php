@@ -60,7 +60,7 @@ class PublicCrossSiteTest extends PublicControllerTestCase {
 
     public function testThePostRoutesAreKnown(): void {
         // A new participant POST shows up here and in the data providers below.
-        $this->assertSame(['join', 'vote', 'next'], array_keys(self::postRoutes()));
+        $this->assertSame(['join', 'vote', 'next', 'ask', 'upvote', 'react'], array_keys(self::postRoutes()));
     }
 
     /** @return iterable<string, array{0: string, 1: array<string, string>}> */
@@ -85,9 +85,9 @@ class PublicCrossSiteTest extends PublicControllerTestCase {
     public function testCrossSitePostIs403WithoutCookie(string $method, array $headers): void {
         $this->headers = $headers;
         $this->room = $this->selfRoom();
-        $this->params = ['nickname' => 'Eve', 'value' => 'AA', 'after' => 0];
+        $this->params = ['nickname' => 'Eve', 'value' => 'AA', 'after' => 0, 'text' => 'Why?', 'up' => '1', 'kind' => 'heart'];
 
-        $response = $this->voteController()->$method('ABCDEF');
+        $response = $this->voteController()->$method('ABCDEF', 7);
 
         $this->assertSame(Http::STATUS_FORBIDDEN, $response->getStatus());
         $this->assertSame(['message' => 'Invalid request.'], $response->getData());
@@ -103,14 +103,17 @@ class PublicCrossSiteTest extends PublicControllerTestCase {
         $this->headers = $headers;
         $this->room = $this->selfRoom();
         $this->sendCookies('__Host-pulse_vt=' . self::ANNA);
-        $this->params = ['nickname' => 'Eve', 'value' => 'AA', 'after' => 0];
+        $this->params = ['nickname' => 'Eve', 'value' => 'AA', 'after' => 0, 'text' => 'Why?', 'up' => '1', 'kind' => 'heart'];
 
-        $response = $this->voteController()->$method('ABCDEF');
+        $response = $this->voteController()->$method('ABCDEF', 7);
 
         $this->assertSame(Http::STATUS_FORBIDDEN, $response->getStatus());
         $this->assertSame([], $this->callsTo('quizJoin'));
         $this->assertSame([], $this->callsTo('recordVote'));
         $this->assertSame([], $this->callsTo('next'));
+        $this->assertSame([], $this->callsTo('ask'));
+        $this->assertSame([], $this->callsTo('qaVote'));
+        $this->assertSame([], $this->callsTo('react'));
     }
 
     #[DataProvider('acceptedPosts')]
@@ -118,12 +121,12 @@ class PublicCrossSiteTest extends PublicControllerTestCase {
         $this->headers = $headers;
         $this->room = $this->selfRoom();
         $this->sendCookies('__Host-pulse_vt=' . self::ANNA);
-        $this->params = ['nickname' => 'Anna', 'value' => 'AA', 'after' => 0];
+        $this->params = ['nickname' => 'Anna', 'value' => 'AA', 'after' => 0, 'text' => 'Why?', 'up' => '1', 'kind' => 'heart'];
 
-        $response = $this->voteController()->$method('ABCDEF');
+        $response = $this->voteController()->$method('ABCDEF', 7);
 
         $this->assertSame(Http::STATUS_OK, $response->getStatus());
-        $this->assertCount(1, array_merge($this->callsTo('quizJoin'), $this->callsTo('recordVote'), $this->callsTo('next')));
+        $this->assertCount(1, array_merge($this->callsTo('quizJoin'), $this->callsTo('recordVote'), $this->callsTo('next'), $this->callsTo('ask'), $this->callsTo('qaVote'), $this->callsTo('react')));
     }
 
     public function testReadingNeedsNoHeader(): void {

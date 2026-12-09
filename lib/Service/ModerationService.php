@@ -34,6 +34,8 @@ use Psr\Log\LoggerInterface;
  *   ok      list of keys that passed the check (or went through unchecked)
  *   pending {key: unix time} keys waiting for the AI check
  *   tasks   {task id: [keys]} which keys a scheduled check covers
+ *   checks  {t: unix time, n: count} checks scheduled in the minute from t
+ *           (the budget, Limits::AI_CHECKS_PER_MINUTE)
  *   unavailable unix time of the last failed check
  *   ai      0/1, the switch at the time of the last toggle (only to change the
  *           state version, so open phones pick up the AI notice)
@@ -62,6 +64,14 @@ class ModerationService {
     private const TEXT_MAX = 300;
     /** Open checks remembered per question (a dead worker must not grow the row forever). */
     private const TASKS_MAX = 100;
+    /** Seconds of one budget window (Limits::AI_CHECKS_PER_MINUTE). */
+    public const CHECK_PERIOD = 60;
+    /**
+     * Passed keys remembered per question: every phone's state read decodes
+     * the list. A key that falls off is visible all the same and is checked
+     * again if it comes back.
+     */
+    public const OK_MAX = 2000;
 
     public function __construct(
         private PollMapper $pollMapper,
@@ -72,6 +82,7 @@ class ModerationService {
         private IL10N $l10n,
         private LoggerInterface $logger,
         private AiPolicy $policy,
+        private ?Limits $limits = null,
     ) {
     }
 
@@ -278,6 +289,8 @@ class ModerationService {
         if ($poll->getType() !== 'text') {
             return $key;
         }
+        // which accepted answers came from grading is the desk's business
+        unset($key[DeckService::GRADED]);
         foreach (['accepted', 'rejected'] as $list) {
             if (isset($key[$list]) && is_array($key[$list])) {
                 $key[$list] = self::visibleOnly($poll, $key[$list], $now);
@@ -451,6 +464,27 @@ class ModerationService {
     // ── The AI check ────────────────────────────────────────────────────────
 
     /**
+     * Before a vote is written: once the question has used up its checks for
+     * the minute, a vote that brings answers the check has never seen is
+     * refused. Letting them through unchecked would let a script carry an
+     * offensive answer past the filter behind a flood of made-up ones, and
+     * every check is a paid call triggered by an anonymous phone.
+     *
+     * @throws AiBusyException
+     */
+    public function admit(Room $room, Poll $poll, #[\SensitiveParameter] mixed $value): void {
+        if (!self::moderatable($room, $poll) || !$this->aiHelp($room)) {
+            return;
+        }
+        $mod = $poll->getModeration();
+        if (self::checksUsed($mod, $this->timeFactory->getTime()) < $this->checkBudget()
+            || self::unseen($mod, self::answersOf($poll, $value)) === []) {
+            return;
+        }
+        throw new AiBusyException($this->l10n->t('Too many new answers right now. Please try again in a moment.'));
+    }
+
+    /**
      * After a vote was saved: its answers that were never seen before wait
      * for the AI check, and one check is scheduled for them. Never throws: a
      * failing provider must not cost the participant the vote.
@@ -467,24 +501,23 @@ class ModerationService {
             $this->paceService->locked($room, function (Room $r) use ($poll, $answers): void {
                 $fresh = $this->pollInRoom($r, $poll->getId());
                 $mod = $fresh->getModeration();
-                $known = array_merge(
-                    self::strList($mod['hidden'] ?? []),
-                    self::strList($mod['held'] ?? []),
-                    self::strList($mod['shown'] ?? []),
-                    self::strList($mod['ok'] ?? []),
-                );
-                $pending = is_array($mod['pending'] ?? null) ? $mod['pending'] : [];
-                $new = [];
-                foreach ($answers as $key => $text) {
-                    $key = (string)$key;
-                    if (!in_array($key, $known, true) && !isset($pending[$key])) {
-                        $new[$key] = $text;
-                    }
-                }
+                $new = self::unseen($mod, $answers);
                 if ($new === []) {
                     return;
                 }
                 $now = $this->timeFactory->getTime();
+                // A check that never answers (a stuck worker) leaves its keys
+                // here; long visible anyway, they count as passed.
+                $pending = [];
+                $stale = [];
+                foreach ((is_array($mod['pending'] ?? null) ? $mod['pending'] : []) as $key => $ts) {
+                    if ($now - (int)$ts < self::WINDOW + self::NOTICE) {
+                        $pending[(string)$key] = $ts;
+                    } else {
+                        $stale[] = (string)$key;
+                    }
+                }
+                $mod = self::withOk($mod, $stale);
                 try {
                     $task = new Task(TextToText::ID, ['input' => self::prompt(array_values($new))],
                         Application::APP_ID, $r->getOwnerUid(), self::TASK_PREFIX . $fresh->getId());
@@ -495,10 +528,12 @@ class ModerationService {
                     $tasks = is_array($mod['tasks'] ?? null) ? $mod['tasks'] : [];
                     $tasks[(string)$task->getId()] = array_map('strval', array_keys($new));
                     $mod['tasks'] = array_slice($tasks, -self::TASKS_MAX, null, true);
+                    $used = self::checksUsed($mod, $now);
+                    $mod['checks'] = $used === 0 ? ['t' => $now, 'n' => 1] : ['t' => (int)$mod['checks']['t'], 'n' => $used + 1];
                 } catch (\Throwable $e) {
                     // Through unchecked, and the desk says so.
                     $this->logger->warning('Pulse: could not schedule the AI check', ['exception' => $e]);
-                    $mod['ok'] = array_merge(self::strList($mod['ok'] ?? []), array_map('strval', array_keys($new)));
+                    $mod = self::withOk($mod, array_map('strval', array_keys($new)));
                     $mod['unavailable'] = $now;
                 }
                 $mod['pending'] = $pending;
@@ -571,7 +606,7 @@ class ModerationService {
                 }
                 $mod['pending'] = $pending;
                 $mod['held'] = $held;
-                $mod['ok'] = $ok;
+                $mod['ok'] = array_slice($ok, -self::OK_MAX);
                 $fresh->setModeration(self::compact($mod));
                 $this->pollMapper->update($fresh);
             });
@@ -641,6 +676,54 @@ class ModerationService {
             throw new PollNotFoundException($this->l10n->t('This question does not belong to this room.'));
         }
         return $poll;
+    }
+
+    /**
+     * The answers no list and no open check knows yet: key => text.
+     *
+     * @param array<string, string> $answers
+     * @return array<string, string>
+     */
+    private static function unseen(array $mod, array $answers): array {
+        $known = array_merge(
+            self::strList($mod['hidden'] ?? []),
+            self::strList($mod['held'] ?? []),
+            self::strList($mod['shown'] ?? []),
+            self::strList($mod['ok'] ?? []),
+        );
+        $pending = is_array($mod['pending'] ?? null) ? $mod['pending'] : [];
+        $new = [];
+        foreach ($answers as $key => $text) {
+            $key = (string)$key;
+            if (!in_array($key, $known, true) && !isset($pending[$key])) {
+                $new[$key] = $text;
+            }
+        }
+        return $new;
+    }
+
+    /** Checks scheduled in the current budget window (0 once it is over). */
+    private static function checksUsed(array $mod, int $now): int {
+        $checks = $mod['checks'] ?? null;
+        if (!is_array($checks) || $now - (int)($checks['t'] ?? 0) >= self::CHECK_PERIOD) {
+            return 0;
+        }
+        return max(0, (int)($checks['n'] ?? 0));
+    }
+
+    /** No budget in tests built without Limits. */
+    private function checkBudget(): int {
+        return $this->limits?->get(Limits::AI_CHECKS_PER_MINUTE) ?? PHP_INT_MAX;
+    }
+
+    /**
+     * @param list<string> $keys
+     */
+    private static function withOk(array $mod, array $keys): array {
+        if ($keys !== []) {
+            $mod['ok'] = array_slice(array_values(array_unique(array_merge(self::strList($mod['ok'] ?? []), $keys))), -self::OK_MAX);
+        }
+        return $mod;
     }
 
     /** @return list<string> */

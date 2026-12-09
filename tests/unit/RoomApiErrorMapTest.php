@@ -67,8 +67,9 @@ class RoomApiErrorMapTest extends TestCase {
      * one side.
      */
     private const WITHOUT_MESSAGE_ANSWER = [
-        'index', 'summary', 'exportCsv', 'saveCsvToFiles', 'rename', 'leaderboard', 'show', 'destroy',
-        'resetRoom', 'practice', 'reveal', 'endQuiz', 'progress', 'showImage', 'demoClear',
+        'index', 'summary', 'summaryOverview', 'exportCsv', 'saveCsvToFiles', 'rename', 'leaderboard', 'show', 'destroy',
+        'resetRoom', 'practice', 'reveal', 'endQuiz', 'progress', 'showImage', 'demoClear', 'questions',
+        'reactions',
     ];
 
     /**
@@ -76,7 +77,7 @@ class RoomApiErrorMapTest extends TestCase {
      * so they have no case in missingPoll() (demoSeed finds the running
      * question through the cursor and answers "No active question." itself).
      */
-    private const WITHOUT_QUESTION_LOOKUP = ['addPoll', 'aiHelp', 'create', 'demoSeed', 'duplicate', 'pace'];
+    private const WITHOUT_QUESTION_LOOKUP = ['addPoll', 'aiHelp', 'create', 'demoSeed', 'duplicate', 'nicknames', 'pace', 'setReactions'];
 
     /** 'service::method' that throws InvalidArgumentException('x'); '' = none. */
     private string $throwAt = '';
@@ -85,7 +86,7 @@ class RoomApiErrorMapTest extends TestCase {
     /** @var list<string> every stubbed service call, as 'service::method' */
     private array $calls = [];
     /** @var array<string, mixed> request parameters; missing ones get the default */
-    private array $params = ['action' => 'set', 'on' => true];
+    private array $params = ['action' => 'set', 'on' => true, 'onScreen' => true];
     private Room $room;
 
     private RoomService&MockObject $rooms;
@@ -100,6 +101,8 @@ class RoomApiErrorMapTest extends TestCase {
     private \OCA\Pulse\Service\ModerationService&MockObject $moderation;
     private \OCA\Pulse\Service\ThemeService&MockObject $themes;
     private \OCA\Pulse\Service\GradingSuggestionService&MockObject $grading;
+    private \OCA\Pulse\Service\QaService&MockObject $qa;
+    private \OCA\Pulse\Service\ReactionService&MockObject $rx;
 
     protected function setUp(): void {
         $this->room = $this->liveRoom();
@@ -140,6 +143,7 @@ class RoomApiErrorMapTest extends TestCase {
             'resultsVersion' => fn (): string => 'v1',
             'results' => fn (): array => ['type' => 'choice', 'total' => 0],
             'summary' => fn (): array => [],
+            'summaryOverview' => fn (): array => ['participants' => 0, 'slides' => 0],
             'exportCsv' => fn (): string => '',
         ]);
 
@@ -171,6 +175,13 @@ class RoomApiErrorMapTest extends TestCase {
             'version' => fn (): string => 'v1',
         ]);
 
+        $this->rx = $this->createMock(\OCA\Pulse\Service\ReactionService::class);
+        $this->stub($this->rx, 'rx', [
+            'setOnScreen' => fn () => null,
+            'desk' => fn (): array => ['available' => true, 'counts' => [], 'onScreen' => true, 'version' => 'r1'],
+            'version' => fn (): string => 'r1',
+        ]);
+
         $this->files = $this->createMock(\OCA\Pulse\Service\FilesExportService::class);
         $this->stub($this->files, 'files', [
             'saveResults' => fn (): array => ['fileId' => 1, 'name' => 'a.csv', 'path' => '/Pulse/a.csv'],
@@ -187,6 +198,13 @@ class RoomApiErrorMapTest extends TestCase {
 
         $this->grading = $this->createMock(\OCA\Pulse\Service\GradingSuggestionService::class);
         $this->stub($this->grading, 'grading', ['act' => fn () => null]);
+
+        $this->qa = $this->createMock(\OCA\Pulse\Service\QaService::class);
+        $this->stub($this->qa, 'qa', [
+            'act' => fn () => null,
+            'deskList' => fn (): array => ['available' => true, 'items' => [], 'aiUnavailable' => false],
+            'version' => fn (): string => 'v1',
+        ]);
     }
 
     // ── InvalidArgumentException → 400 / 404 ─────────────────────────────
@@ -210,8 +228,11 @@ class RoomApiErrorMapTest extends TestCase {
             'demoSeed' => ['demoSeed', ['ABCDEF'], 'demo::seedDemoVotes', Http::STATUS_BAD_REQUEST],
             'moderateAnswer' => ['moderateAnswer', ['ABCDEF', 7], 'moderation::moderate', Http::STATUS_BAD_REQUEST],
             'aiHelp' => ['aiHelp', ['ABCDEF'], 'moderation::setAiHelp', Http::STATUS_BAD_REQUEST],
+            'nicknames' => ['nicknames', ['ABCDEF'], 'deck::roomView', Http::STATUS_BAD_REQUEST],
             'groupAnswers' => ['groupAnswers', ['ABCDEF', 7], 'themes::act', Http::STATUS_BAD_REQUEST],
             'gradeSuggestion' => ['gradeSuggestion', ['ABCDEF', 7], 'grading::act', Http::STATUS_BAD_REQUEST],
+            'question' => ['question', ['ABCDEF', 7], 'qa::act', Http::STATUS_BAD_REQUEST],
+            'setReactions' => ['setReactions', ['ABCDEF'], 'rx::setOnScreen', Http::STATUS_BAD_REQUEST],
             // 404
             'setCurrent' => ['setCurrent', ['ABCDEF'], 'deck::setCurrent', Http::STATUS_NOT_FOUND],
             'deletePoll' => ['deletePoll', ['ABCDEF', 7], 'deck::deletePoll', Http::STATUS_NOT_FOUND],
@@ -242,7 +263,7 @@ class RoomApiErrorMapTest extends TestCase {
             }
         }
         $catching = array_values(array_unique(array_column(self::invalidArgument(), 0)));
-        $this->assertCount(20, $catching, 'actions that answer with the InvalidArgumentException message');
+        $this->assertCount(23, $catching, 'actions that answer with the InvalidArgumentException message');
         $known = array_merge($catching, self::WITHOUT_MESSAGE_ANSWER);
         sort($declared);
         sort($known);
@@ -283,6 +304,7 @@ class RoomApiErrorMapTest extends TestCase {
             'moderateAnswer' => ['moderateAnswer', ['ABCDEF', 7], 'moderation::moderate', Http::STATUS_NOT_FOUND],
             'groupAnswers' => ['groupAnswers', ['ABCDEF', 7], 'themes::act', Http::STATUS_NOT_FOUND],
             'gradeSuggestion' => ['gradeSuggestion', ['ABCDEF', 7], 'grading::act', Http::STATUS_NOT_FOUND],
+            'question' => ['question', ['ABCDEF', 7], 'qa::act', Http::STATUS_NOT_FOUND],
             // the documented exception
             'gradeAnswer' => ['gradeAnswer', ['ABCDEF', 7], 'votes::gradeTextAnswer', Http::STATUS_BAD_REQUEST],
         ];
@@ -344,6 +366,7 @@ class RoomApiErrorMapTest extends TestCase {
         return [
             'index' => ['index', [], 'rooms::listRooms', false],
             'summary' => ['summary', ['ABCDEF'], 'state::summary', false],
+            'summaryOverview' => ['summaryOverview', ['ABCDEF'], 'state::summaryOverview', false],
             'exportCsv' => ['exportCsv', ['ABCDEF'], 'state::exportCsv', false],
             'saveCsvToFiles' => ['saveCsvToFiles', ['ABCDEF'], 'files::saveResults', false],
             'rename' => ['rename', ['ABCDEF'], 'rooms::setTitle', false],
@@ -356,6 +379,8 @@ class RoomApiErrorMapTest extends TestCase {
             'endQuiz' => ['endQuiz', ['ABCDEF'], 'rooms::endQuiz', false],
             'progress' => ['progress', ['ABCDEF'], 'paceState::progress', true],
             'demoClear' => ['demoClear', ['ABCDEF'], 'demo::clearDemoVotes', false],
+            'questions' => ['questions', ['ABCDEF'], 'qa::deskList', false],
+            'reactions' => ['reactions', ['ABCDEF'], 'rx::desk', false],
             // the version read succeeded, the tally does not
             'results: question gone before the tally' => ['results', ['ABCDEF', 7], 'state::results', false],
             // the grading succeeded, the tally does not
@@ -496,6 +521,9 @@ class RoomApiErrorMapTest extends TestCase {
             $this->moderation,
             $this->themes,
             $this->grading,
+            $this->qa,
+            $this->rx,
+            $this->createMock(\OCP\IConfig::class),
         );
     }
 

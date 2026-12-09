@@ -27,7 +27,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-	QUESTION_TYPES, keptOptions, emptyDraft, typeOptionsFor, typeTag, scaleModeLabel, typeLabel, answerHint, correctLetter, lossText,
+	QUESTION_TYPES, keptOptions, emptyDraft, isSlide, typeOptionsFor, typeTag, scaleModeLabel, typeLabel, answerHint, correctLetter, lossText,
 } from '../../src/util/question-types.js'
 
 let passed = 0
@@ -62,7 +62,7 @@ function toDraft(poll) {
 // fail() message is collected; the composer shows the first one and sends nothing.
 function toBody(draft, isQuiz) {
 	const body = { type: draft.type, question: draft.question.trim() }
-	if (isQuiz) {
+	if (isQuiz && !isSlide(draft.type)) {
 		body.timeLimit = draft.timeLimit
 		const explanation = (draft.explanation || '').trim()
 		if (explanation) body.explanation = explanation
@@ -79,8 +79,8 @@ const failsOf = (type, fields, isQuiz) => toBody(draftOf(type, fields), isQuiz).
 
 // ── The table and the empty draft ────────────────────────────────────────
 
-test('the table covers the nine question types, each with toDraft and toBody', () => {
-	assert.deepEqual(Object.keys(QUESTION_TYPES), ['choice', 'rank', 'match', 'multi', 'truefalse', 'number', 'text', 'scale', 'words'])
+test('the table covers the nine question types and the slide, each with toDraft and toBody', () => {
+	assert.deepEqual(Object.keys(QUESTION_TYPES), ['choice', 'rank', 'match', 'multi', 'truefalse', 'number', 'text', 'scale', 'words', 'slide'])
 	for (const [type, spec] of Object.entries(QUESTION_TYPES)) {
 		assert.equal(typeof spec.toDraft, 'function', type + '.toDraft')
 		assert.equal(typeof spec.toBody, 'function', type + '.toBody')
@@ -98,8 +98,8 @@ test('emptyDraft: a multiple-choice draft with the composer defaults', () => {
 		aspects: [aspect, aspect, aspect], range: 5, axisX: axis, axisY: axis,
 		cornerLabels: ['', '', '', ''], heatmapThreshold: 45, minLabel: '', maxLabel: '',
 		imageFile: null, imagePreview: '', imageExisting: '', imageRemove: false,
-		correctIndex: 0, correctIndexes: [], target: '', tolerance: 0, answers: [''],
-		pairs: [{ left: '', right: '' }, { left: '', right: '' }], timeLimit: 30, explanation: '',
+		correctIndex: 0, correctIndexes: [], partialCredit: false, target: '', tolerance: 0, answers: [''],
+		pairs: [{ left: '', right: '' }, { left: '', right: '' }], timeLimit: 30, explanation: '', text: '',
 	})
 })
 
@@ -127,22 +127,24 @@ test('emptyDraft: every call returns a new draft that shares nothing', () => {
 
 // ── The composer's type choice per mode ──────────────────────────────────
 
-test('typeOptionsFor: the types each mode offers, in the order of the segmented control', () => {
+test('typeOptionsFor: the types each mode offers, in the order of the type grid, each with one sentence', () => {
 	sameJson(typeOptionsFor(false), [
-		{ value: 'choice', label: 'Multiple choice' },
-		{ value: 'words', label: 'Word cloud' },
-		{ value: 'scale', label: 'Scale' },
-		{ value: 'rank', label: 'Ranking' },
-		{ value: 'match', label: 'Matching' },
+		{ value: 'choice', label: 'Multiple choice', hint: 'Everyone picks one answer.' },
+		{ value: 'words', label: 'Word cloud', hint: 'Short words, shown as a cloud.' },
+		{ value: 'scale', label: 'Scale', hint: 'Rate on a scale, spectrum or compass.' },
+		{ value: 'rank', label: 'Ranking', hint: 'Sort answers by preference.' },
+		{ value: 'match', label: 'Matching', hint: 'Assign pairs, no right or wrong.' },
+		{ value: 'slide', label: 'Slide', hint: 'Heading and text, no answer.' },
 	])
 	sameJson(typeOptionsFor(true), [
-		{ value: 'choice', label: 'Multiple choice' },
-		{ value: 'truefalse', label: 'True/False' },
-		{ value: 'multi', label: 'Multiple answers' },
-		{ value: 'number', label: 'Number guess' },
-		{ value: 'text', label: 'Free text' },
-		{ value: 'rank', label: 'Ranking' },
-		{ value: 'match', label: 'Matching' },
+		{ value: 'choice', label: 'Multiple choice', hint: 'One answer is correct.' },
+		{ value: 'truefalse', label: 'True/False', hint: 'Judge a statement.' },
+		{ value: 'multi', label: 'Multiple answers', hint: 'Several answers are correct.' },
+		{ value: 'number', label: 'Number guess', hint: 'A number, with tolerance.' },
+		{ value: 'text', label: 'Free text', hint: 'Short answer, you grade live.' },
+		{ value: 'rank', label: 'Ranking', hint: 'Put steps in the right order.' },
+		{ value: 'match', label: 'Matching', hint: 'Form pairs.' },
+		{ value: 'slide', label: 'Slide', hint: 'Heading and text, no answer.' },
 	])
 })
 
@@ -167,6 +169,19 @@ test('typeOptionsFor: the server accepts exactly the offered types per mode', ()
 	const offered = (isQuiz) => typeOptionsFor(isQuiz).map((o) => o.value).sort()
 	assert.deepEqual(offered(false), serverTypes('TYPES_POLL'))
 	assert.deepEqual(offered(true), serverTypes('TYPES_QUIZ'))
+})
+
+// ── slide ────────────────────────────────────────────────────────────────
+
+test('slide: toDraft takes the text, toBody sends it trimmed; no time limit or explanation in a quiz', () => {
+	const d = toDraft({ type: 'slide', question: 'Pause', slide: { text: 'Line one\nLine two' }, timeLimit: 0 })
+	assert.equal(d.text, 'Line one\nLine two')
+	sameJson(toBody({ ...d, text: '  Line one\nLine two  ', explanation: 'x' }, true).body,
+		{ type: 'slide', question: 'Pause', text: 'Line one\nLine two' })
+	sameJson(toBody(draftOf('slide', {}), false), { body: { type: 'slide', question: 'Q?', text: '' }, fails: [] })
+	assert.equal(toDraft({ type: 'slide', question: 'P', slide: null }).text, '')
+	assert.equal(isSlide('slide'), true)
+	assert.equal(isSlide('choice'), false)
 })
 
 // ── choice ───────────────────────────────────────────────────────────────
@@ -549,6 +564,7 @@ test('typeLabel and typeTag: one label and tag per type, unknown types read as m
 		choice: ['Multiple choice', 'MC', 'mc'], words: ['Word cloud', 'WC', 'wc'], scale: ['Scale', 'SC', 'sc'],
 		truefalse: ['True/False', 'TF', 'wf'], multi: ['Multiple answers', 'MA', 'ma'], number: ['Number guess', '#', 'nu'],
 		text: ['Free text', 'Tx', 'tx'], rank: ['Ranking', '1-2-3', 'rk'], match: ['Matching', 'MT', 'mt'],
+		slide: ['Slide', 'SL', 'sl'],
 	}
 	assert.deepEqual(Object.keys(expected).sort(), Object.keys(QUESTION_TYPES).sort(), 'a label for every type in the table')
 	for (const [type, [label, tag, colour]] of Object.entries(expected)) {
@@ -627,6 +643,32 @@ test('lossText: released -> participants and answers, download first', () => {
 		'3 participants and 12 answers will be deleted. Download “Participants as CSV” first if you still need them.')
 	assert.equal(lossText({ joined: 1, answers: 0 }, 'released'),
 		'1 participant and 0 answers will be deleted. Download “Participants as CSV” first if you still need them.')
+})
+
+test('partial credit: toDraft reads answerKey.partial for multi, rank and match', () => {
+	assert.equal(toDraft({ type: 'multi', question: 'Q', options: opts('a', 'b'), answerKey: { correct: [11], partial: true } }).partialCredit, true)
+	assert.equal(toDraft({ type: 'rank', question: 'Q', options: opts('a', 'b'), answerKey: { order: [11, 12], partial: true } }).partialCredit, true)
+	assert.equal(toDraft({ type: 'match', question: 'Q', match: { items: [{ id: 'i1', label: 'x' }], targets: [{ id: 't1', label: 'y' }] }, answerKey: { map: { i1: 't1' }, partial: true } }).partialCredit, true)
+	assert.equal(toDraft({ type: 'multi', question: 'Q', options: opts('a', 'b'), answerKey: { correct: [11] } }).partialCredit, false)
+	assert.equal(toDraft({ type: 'multi', question: 'Q', options: opts('a', 'b'), answerKey: { correct: [11], partial: 'yes' } }).partialCredit, false)
+})
+
+test('partial credit: toBody sends partialCredit only in a quiz and only when on', () => {
+	sameJson(toBody(draftOf('multi', { options: ['A', 'B'], correctIndexes: [0], partialCredit: true, timeLimit: 15 }), true).body,
+		{ type: 'multi', question: 'Q?', timeLimit: 15, options: ['A', 'B'], correctIndexes: [0], partialCredit: true })
+	sameJson(toBody(draftOf('rank', { options: ['A', 'B'], partialCredit: true, timeLimit: 15 }), true).body,
+		{ type: 'rank', question: 'Q?', timeLimit: 15, options: ['A', 'B'], partialCredit: true })
+	sameJson(toBody(draftOf('match', { pairs: [{ left: 'a', right: 'b' }, { left: 'c', right: 'd' }], partialCredit: true, timeLimit: 15 }), true).body,
+		{ type: 'match', question: 'Q?', timeLimit: 15, pairs: [{ left: 'a', right: 'b' }, { left: 'c', right: 'd' }], partialCredit: true })
+	assert.equal('partialCredit' in toBody(draftOf('multi', { options: ['A', 'B'], correctIndexes: [0] }), true).body, false, 'off: not sent')
+	assert.equal('partialCredit' in toBody(draftOf('rank', { options: ['A', 'B'], partialCredit: true }), false).body, false, 'poll: never sent')
+	assert.equal('partialCredit' in toBody(draftOf('choice', { options: ['A', 'B'], partialCredit: true }), true).body, false, 'choice: never sent')
+})
+
+test('partial credit: the answer hint of the deck row names the switch', () => {
+	assert.equal(answerHint({ type: 'multi', options: opts('a', 'b'), answerKey: { correct: [11], partial: true } }), '1 correct · partial credit')
+	assert.equal(answerHint({ type: 'rank', options: opts('a', 'b'), answerKey: { order: [11, 12], partial: true } }), '2 in order · partial credit')
+	assert.equal(answerHint({ type: 'multi', options: opts('a', 'b'), answerKey: { correct: [11] } }), '1 correct')
 })
 
 console.log(`\n==== question-types.js: ${passed} ok / ${failures.length} failed ====`)

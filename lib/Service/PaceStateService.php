@@ -155,7 +155,10 @@ class PaceStateService {
         $votes = $this->votesByPoll($rows, $voterToken);
         $open = PaceService::openOf($rows);
         $last = PaceService::lastOf($rows);
-        $n = count(PaceService::order($room));
+        $order = PaceService::order($room);
+        $entries = PaceService::entries($room);
+        $n = count($order);
+        $lastQ = PaceService::lastQuestionRow($rows, $order);
         // Defensive: the open row's question no longer exists -> no poll,
         // but `after` still points to it, and /next moves on with it.
         $poll = null;
@@ -169,13 +172,16 @@ class PaceStateService {
         $limit = $poll !== null ? $this->limitFor($room, $poll) : 0;
 
         $out['progress'] = [
-            'k' => self::kOf($open, $last),
+            'k' => self::kOf($open, $last, $entries),
             'n' => $n,
             'started' => $rows !== [],
-            'finished' => PaceService::isFinished($n, $last, $last !== null && isset($votes[$last->getPollId()]), $state),
+            'finished' => PaceService::isFinished($lastQ, $lastQ !== null && isset($votes[$lastQ->getPollId()]), $state),
             // Flips exactly once (no remaining time in the payload, otherwise there would never be a 204).
             'timeUp' => $open !== null && $limit > 0 && $now - $open->getStartedAt() > $limit,
             'currentPollId' => $open?->getPollId() ?? 0,
+            // The open row is the last entry of the deck (a question or a slide):
+            // the phone's main button then says "I’m done".
+            'last' => $open !== null && $entries !== [] && $open->getSeq() === count($entries) - 1,
             // The value for /next {after}: without it a reloaded phone would never
             // get any further after an abort between closing and starting.
             'after' => PaceService::afterFor($rows),
@@ -213,13 +219,15 @@ class PaceStateService {
         $out['present'] = $this->roomService->presentCount($room);
 
         $order = PaceService::order($room);
+        $entries = PaceService::entries($room);
         $n = count($order);
+        $lastId = $n > 0 ? $order[$n - 1] : 0;
         /** @var array<string, Progress[]> $byToken */
         $byToken = [];
         $lastPolls = [];
         foreach ($this->progressMapper->findByRoom($room->getId()) as $row) {
             $byToken[$row->getVoterToken()][] = $row;
-            if ($row->getLeftAt() === 0 && $row->getSeq() === $n - 1) {
+            if ($row->getLeftAt() === 0 && $row->getPollId() === $lastId) {
                 $lastPolls[$row->getPollId()] = true;
             }
         }
@@ -235,14 +243,16 @@ class PaceStateService {
         $finished = 0;
         foreach ($byToken as $token => $rows) {
             $last = PaceService::lastOf($rows);
-            $answered = $last !== null && isset($answeredLast[$last->getPollId() . ':' . $token]);
-            if (PaceService::isFinished($n, $last, $answered, $state)) {
+            $lastQ = PaceService::lastQuestionRow($rows, $order);
+            $answered = $lastQ !== null && isset($answeredLast[$lastQ->getPollId() . ':' . $token]);
+            if (PaceService::isFinished($lastQ, $answered, $state)) {
                 $finished++;
                 continue; // done — not also on the last question
             }
             // Open row, otherwise the last one reached (abort between closing
-            // and starting in /next) — never in no bar at all.
-            $k = self::kOf(PaceService::openOf($rows), $last);
+            // and starting in /next) — never in no bar at all. On a slide: the
+            // bar of the question that follows it.
+            $k = self::kOf(PaceService::openOf($rows), $last, $entries);
             if ($k >= 1 && $k <= $n) {
                 $onQuestion[$k - 1]++; // defensive: a seq outside the order counts nowhere
             }
@@ -282,6 +292,8 @@ class PaceStateService {
             'protocol' => Application::PROTOCOL,
             'serverNow' => $now,
             'practice' => $room->getPractice(),
+            // "Generated nicknames": the name form offers generated names only.
+            'generatedNames' => $this->generatedNames($room),
             'window' => $this->window($room, $now),
             'present' => 0,
             'poll' => null,
@@ -334,9 +346,13 @@ class PaceStateService {
         if ($released || PaceService::effectiveFeedback($room) === PaceService::FEEDBACK_EACH) {
             $out['myScore'] = $this->scoreOf($room, $rows, $votes, $now);
         }
-        $shown = $state === PaceService::STATE_OPEN
-            ? array_values(array_filter($rows, static fn (Progress $r): bool => $r->getLeftAt() > 0))
-            : $rows;
+        // Slides are no part of the review: questions of the frozen order only.
+        $isQuestion = array_flip(PaceService::order($room));
+        $shown = array_values(array_filter(
+            $rows,
+            static fn (Progress $r): bool => isset($isQuestion[$r->getPollId()])
+                && ($state !== PaceService::STATE_OPEN || $r->getLeftAt() > 0),
+        ));
         $polls = [];
         foreach ($this->pollMapper->findByRoom($room->getId()) as $poll) {
             $polls[$poll->getId()] = $poll;
@@ -421,6 +437,7 @@ class PaceStateService {
         $released = $state === PaceService::STATE_RELEASED;
         $hidden = !$scores && !$released && PaceService::effectiveFeedback($room) === PaceService::FEEDBACK_END;
         $order = PaceService::order($room);
+        $entries = PaceService::entries($room);
         $n = count($order);
         $kOf = array_flip($order); // pollId -> index in the order
 
@@ -498,20 +515,21 @@ class PaceStateService {
             $s = $perToken[$t] ?? ['answered' => 0, 'correct' => 0, 'score' => 0, 'pending' => 0, 'voted' => [], 'lastVote' => 0];
             $open = PaceService::openOf($rows);
             $last = PaceService::lastOf($rows);
+            $lastQ = PaceService::lastQuestionRow($rows, $order);
             $seen = $lastSeen[$t] ?? 0;
             $players[] = [
                 'id' => $player->getId(),
                 'nickname' => $player->getNickname(),
-                'k' => self::kOf($open, $last),
+                'k' => self::kOf($open, $last, $entries),
                 'started' => $rows !== [],
-                'finished' => PaceService::isFinished($n, $last, $last !== null && isset($s['voted'][$last->getPollId()]), $state),
+                'finished' => PaceService::isFinished($lastQ, $lastQ !== null && isset($s['voted'][$lastQ->getPollId()]), $state),
                 'currentPollId' => $open?->getPollId() ?? 0,
                 'currentStartedAt' => $open?->getStartedAt() ?? 0,
                 'answered' => $s['answered'],
                 // Left without an answer: a signal for throwaway players who just flip through.
                 'skipped' => count(array_filter(
                     $rows,
-                    static fn (Progress $r): bool => $r->getLeftAt() > 0 && !isset($s['voted'][$r->getPollId()]),
+                    static fn (Progress $r): bool => $r->getLeftAt() > 0 && isset($kOf[$r->getPollId()]) && !isset($s['voted'][$r->getPollId()]),
                 )),
                 'correct' => $hidden ? null : $s['correct'],
                 'score' => $hidden ? null : $s['score'],
@@ -578,6 +596,7 @@ class PaceStateService {
         $now = $this->timeFactory->getTime();
         $state = PaceService::deriveState($room, $now);
         $order = PaceService::order($room);
+        $entries = PaceService::entries($room);
         $n = count($order);
         [$byToken, $rowAt] = $this->indexRows($this->progressMapper->findByRoom($room->getId()));
 
@@ -614,7 +633,8 @@ class PaceStateService {
             $rows = $byToken[$t] ?? [];
             $s = $perToken[$t] ?? ['answered' => 0, 'voted' => [], 'lastVote' => 0, 'time' => null];
             $last = PaceService::lastOf($rows);
-            $finished = PaceService::isFinished($n, $last, $last !== null && isset($s['voted'][$last->getPollId()]), $state);
+            $lastQ = PaceService::lastQuestionRow($rows, $order);
+            $finished = PaceService::isFinished($lastQ, $lastQ !== null && isset($s['voted'][$lastQ->getPollId()]), $state);
             $lines[] = [
                 $lb['rank'],
                 CsvFormat::cell($lb['nickname']),
@@ -622,7 +642,7 @@ class PaceStateService {
                 $lb['correct'],
                 $s['answered'],
                 // With spaces: Excel would read "3/7" as a date.
-                self::kOf(PaceService::openOf($rows), $last) . ' / ' . $n,
+                self::kOf(PaceService::openOf($rows), $last, $entries) . ' / ' . $n,
                 $finished ? $this->l10n->t('yes') : $this->l10n->t('no'),
                 $this->date(self::firstStart($rows)),
                 $this->date(max($s['lastVote'], self::lastRowActivity($rows))),
@@ -666,8 +686,13 @@ class PaceStateService {
                 !$final => '—',
                 !empty($d['pending']) => $this->l10n->t('Pending'),
                 !empty($d['correct']) => $this->l10n->t('Correct'),
+                (StateService::shareOf($d) ?? 0.0) > 0 => $this->l10n->t('Partly right'),
                 default => $this->l10n->t('Wrong'),
             };
+            // Credit: the share of the answer in whole percent, once its verdict is final.
+            $credit = !$final || !empty($d['pending'])
+                ? ''
+                : StateService::creditPercent($d) . '%';
             $k = ($kOf[$poll->getId()] ?? 0) + 1;
             $name = $names[$t] ?? '';
             $entries[] = [$k, $name, [
@@ -677,6 +702,7 @@ class PaceStateService {
                 CsvFormat::typeLabel($poll->getType(), $this->l10n),
                 $this->answerText($poll, $d['value'] ?? null) . $this->hiddenMark($poll, $d['value'] ?? null, $now),
                 $result,
+                $credit,
                 $final ? (int)($d['points'] ?? 0) : '',
                 (int)($d['limit'] ?? 0) > 0 ? max(0, (int)($d['elapsed'] ?? 0)) : '',
                 $this->date($vote->getCreatedAt()),
@@ -691,6 +717,7 @@ class PaceStateService {
             $this->l10n->t('Type'),
             $this->l10n->t('Answer'),
             $this->l10n->t('Result'),
+            $this->l10n->t('Credit'),
             $this->l10n->t('Points'),
             $this->l10n->t('Time (s)'),
             $this->l10n->t('Answered at'),
@@ -756,7 +783,7 @@ class PaceStateService {
      * only "Answer saved"; free text without grading -> "Being checked".
      *
      * @param ?Progress $row the person's row for this question (for correctable)
-     * @return array{answered:bool, final:bool, verdict:?string, correct:?bool, points:?int}
+     * @return array{answered:bool, final:bool, verdict:?string, correct:?bool, points:?int, share?:float}
      */
     private function verdict(Room $room, Vote $vote, ?Progress $row, int $now, bool $released): array {
         $d = self::payload($vote);
@@ -773,6 +800,12 @@ class PaceStateService {
             $out['verdict'] = 'correct';
             $out['correct'] = true;
             $out['points'] = (int)($d['points'] ?? 0);
+        } elseif ((StateService::shareOf($d) ?? 0.0) > 0) {
+            // Partial credit: partly right, with its share of the points.
+            $out['verdict'] = 'partial';
+            $out['correct'] = false;
+            $out['points'] = (int)($d['points'] ?? 0);
+            $out['share'] = StateService::shareOf($d);
         } else {
             $out['verdict'] = 'wrong';
             $out['correct'] = false;
@@ -845,7 +878,7 @@ class PaceStateService {
 
     /** Time limit in the window: without a timer 0 (no limit, flat points). */
     private function limitFor(Room $room, Poll $poll): int {
-        return $room->getTimed() ? $poll->getTimeLimit() : 0;
+        return $room->getTimed() && !$poll->isSlide() ? $poll->getTimeLimit() : 0;
     }
 
     /**
@@ -864,6 +897,22 @@ class PaceStateService {
     }
 
     /**
+     * Whether a vote of this room is final now (PaceService::isFinal with the
+     * correction window of its progress row): the leaderboard's rule, for the
+     * summary's "fully correct" counts.
+     *
+     * @return \Closure(Vote): bool
+     */
+    public function finalVoteFilter(Room $room): \Closure {
+        $now = $this->timeFactory->getTime();
+        [, $rowAt] = $this->indexRows($this->progressMapper->findByRoom($room->getId()));
+        return static function (Vote $vote) use ($room, $now, $rowAt): bool {
+            $row = $rowAt[$vote->getPollId() . ':' . $vote->getVoterToken()] ?? null;
+            return PaceService::isFinal(self::payload($vote), $vote->getCreatedAt(), $now, PaceService::correctable($room, $now, $row));
+        };
+    }
+
+    /**
      * Progress rows of a room per token and per "pollId:token".
      *
      * @param Progress[] $rows
@@ -879,12 +928,14 @@ class PaceStateService {
         return [$byToken, $rowAt];
     }
 
-    /** "Question k of n": the open one, otherwise the last one reached, otherwise 0. */
-    private static function kOf(?Progress $open, ?Progress $last): int {
-        if ($open !== null) {
-            return $open->getSeq() + 1;
-        }
-        return $last !== null ? $last->getSeq() + 1 : 0;
+    /**
+     * "Question k of n": the open row, otherwise the last one reached,
+     * otherwise 0; a slide counts as the question after it (PaceService::questionNumber).
+     *
+     * @param list<array{pollId:int, slide:bool}> $entries
+     */
+    private static function kOf(?Progress $open, ?Progress $last, array $entries): int {
+        return PaceService::questionNumber($open ?? $last, $entries);
     }
 
     /** @param Progress[] $rows */
@@ -915,5 +966,10 @@ class PaceStateService {
 
     private function secret(): string {
         return $this->config->getSystemValueString('secret', '');
+    }
+
+    /** The room's switch "Generated nicknames" (isset: tests build this class without its constructor). */
+    private function generatedNames(Room $room): bool {
+        return NicknameGenerator::enabled(isset($this->config) ? $this->config : null, $room);
     }
 }

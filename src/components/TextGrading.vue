@@ -4,26 +4,52 @@
 -->
 <template>
 	<div class="text-grading">
+		<!-- The live desk: one block "Grade answers" with its count and, at the end, the AI action. -->
+		<div v-if="desk" class="tg-head">
+			<h3 class="tg-title">{{ t('pulse', 'Grade answers') }}</h3>
+			<span class="tg-meta">{{ t('pulse', '{count} different', { count: distinctCount }) }} · {{ openCount ? t('pulse', '{count} open', { count: openCount }) : t('pulse', 'all graded') }}</span>
+			<span v-if="$slots.actions" class="tg-head-end"><slot name="actions" /></span>
+		</div>
+		<!-- The results page: grading afterwards is a task (A4). How many are left, counted down live. -->
+		<div v-if="summary && results.answers.length && openCount" class="pulse-notice is-warn tg-task">
+			<PulseIcon name="warning" size="1.1em" class="pulse-notice-ico" />
+			<span><strong class="tg-task-count" aria-live="polite">{{ n('pulse', '%n answer not graded yet', '%n answers not graded yet', openCount) }}</strong><span v-if="quiz" class="tg-task-txt">{{ t('pulse', 'What you mark as correct now also counts for the leaderboard.') }}</span></span>
+		</div>
+		<div v-else-if="summary && results.answers.length" class="pulse-notice is-success tg-task is-done">
+			<PulseIcon name="check" size="1.1em" class="pulse-notice-ico" />
+			<span aria-live="polite">{{ t('pulse', 'All answers graded.') }}</span>
+		</div>
 		<div v-if="!keyless && acceptedList.length" class="tg-accepted">
 			<span class="tg-accepted-label">{{ t('pulse', 'Accepted:') }}</span>
 			<span v-for="a in acceptedList" :key="a" class="pulse-chip is-success tg-chip">{{ a }}</span>
 		</div>
-		<p v-if="!readonly" class="tg-hint">{{ t('pulse', 'Approve (tick) or reject (cross) answers that are not obvious — identical spellings count along automatically.') }}</p>
-		<ul v-if="results.answers.length" class="tg-list">
-			<li v-for="a in results.answers" :key="a.norm" class="tg-row" :class="['is-' + a.status, a.mod ? 'mod-' + a.mod : '']">
+		<ul v-if="results.answers.length" class="tg-list" :class="{ 'is-acting': !readonly }">
+			<li v-for="a in rows" :key="a.norm" class="tg-row" :class="['is-' + a.status, a.mod ? 'mod-' + a.mod : '', { 'is-open': summary && isOpen(a) }]" :tabindex="isHeld(a) ? -1 : undefined">
 				<span class="tg-count">{{ a.count }}×</span>
-				<span class="tg-text">{{ a.sample }}</span>
+				<!-- Held back by the AI (F13): the text stays covered until "View" — the
+				     laptop may be mirrored. Nothing of it in the DOM before, not in labels either. -->
+				<span v-if="covered(a)" class="tg-text tg-covered">{{ t('pulse', 'Held back by the AI') }}<span v-if="summary && isOpen(a)" class="tg-open"> · {{ t('pulse', 'open') }}</span><small class="tg-note is-held">{{ t('pulse', 'Content hidden in case your screen is mirrored') }}</small></span>
+				<span v-else-if="isHeld(a)" class="tg-text">{{ a.sample }}<span v-if="summary && isOpen(a)" class="tg-open"> · {{ t('pulse', 'open') }}</span><small class="tg-note is-held">{{ t('pulse', 'Only visible here, not on the projector') }}</small></span>
+				<span v-else class="tg-text">{{ a.sample }}<span v-if="summary && isOpen(a)" class="tg-open"> · {{ t('pulse', 'open') }}</span><small v-if="!readonly && moderatable && modNote(a.mod)" class="tg-note" :class="'is-' + a.mod">{{ modNote(a.mod) }}</small></span>
 
-				<!-- AI grading suggestion: a proposal only, flipped with one tap; it counts
-				     once the moderator accepts it (GradingSuggestion) -->
-				<button v-if="!readonly && aiSuggest && typeof a.ai === 'boolean'" type="button" class="tg-ai" :class="a.ai ? 'is-right' : 'is-wrong'" :disabled="busy" :title="t('pulse', 'Flip AI suggestion')" :aria-label="(a.ai ? t('pulse', 'AI: correct') : t('pulse', 'AI: wrong')) + ' – ' + t('pulse', 'Flip AI suggestion')" @click="$emit('flip', a.sample)"><PulseIcon :name="a.ai ? 'check' : 'close'" size="1em" /> {{ a.ai ? t('pulse', 'AI: correct') : t('pulse', 'AI: wrong') }}</button>
-				<!-- interactive: grade (correct/wrong), 44 px, shape+colour+text -->
-				<span v-if="!readonly" class="tg-actions">
-					<button class="tg-btn tg-ok" :class="{ 'is-on': a.status === 'accepted' }" :disabled="busy" :title="t('pulse', 'Mark as correct')" :aria-label="t('pulse', 'Mark as correct')" @click="$emit('grade', a.sample, true)"><PulseIcon name="check" size="1.15em" /></button>
-					<button class="tg-btn tg-no" :class="{ 'is-on': a.status === 'rejected' }" :disabled="busy" :title="t('pulse', 'Mark as wrong')" :aria-label="t('pulse', 'Mark as wrong')" @click="$emit('grade', a.sample, false)"><PulseIcon name="close" size="1.15em" /></button>
+				<!-- interactive: grade as a choice (D4), not as filled buttons — the desk
+				     has one filled button, its main action (E14). Shape + word + colour. -->
+				<span v-if="!readonly || (moderatable && a.mod)" class="tg-actions">
+					<button v-if="covered(a)" type="button" class="pulse-btn is-tertiary is-sm tg-peek" @click="peek(a, $event)"><PulseIcon name="eye" size="1em" /> {{ t('pulse', 'View') }}</button>
+					<!-- AI grading suggestion: a proposal only, flipped with one tap; it counts
+					     once the moderator accepts it (GradingSuggestion) -->
+					<button v-if="!readonly && aiSuggest && typeof a.ai === 'boolean' && isOpen(a)" type="button" class="tg-ai" :class="a.ai ? 'is-right' : 'is-wrong'" :disabled="busy" :title="t('pulse', 'Flip AI suggestion')" :aria-label="suggestionLabel(a) + ' – ' + t('pulse', 'Flip AI suggestion')" @click="$emit('flip', a.sample)"><PulseIcon name="sparkle" size="1em" /> {{ suggestionLabel(a) }}</button>
+					<PulseSegmented v-if="!readonly"
+						class="tg-grade"
+						variant="grade"
+						:model-value="gradeValue(a.status)"
+						:options="gradeOptions"
+						:disabled="busy"
+						:label="t('pulse', 'Grading for {answer}', { answer: shownName(a) })"
+						@update:model-value="(ok) => $emit('grade', a.sample, ok)" />
+					<!-- filter before the projector (moderated rooms; the server sends a.mod) -->
+					<ModerationControls v-if="moderatable && a.mod" compact :state="a.mod" :label="shownName(a)" :busy="busy" @moderate="(act) => $emit('moderate', a.sample, act)" />
 				</span>
-				<!-- filter before the projector (moderated rooms; the server sends a.mod) -->
-				<ModerationControls v-if="moderatable && a.mod" :state="a.mod" :label="a.sample" :busy="busy" @moderate="(act) => $emit('moderate', a.sample, act)" />
 				<!-- read-only: status as a badge (shape+colour+text), openly visible -->
 				<span v-if="readonly" class="tg-status" :class="'is-' + a.status">
 					<template v-if="a.status === 'accepted'"><PulseIcon name="check" size="1em" /> {{ t('pulse', 'correct') }}</template>
@@ -33,6 +59,11 @@
 			</li>
 		</ul>
 		<p v-else class="tg-empty">{{ t('pulse', 'No answers yet.') }}</p>
+		<!-- How grading counts: there when needed, not a paragraph in the way (L7). -->
+		<details v-if="!readonly" class="tg-help">
+			<summary class="tg-help-sum">{{ t('pulse', 'How does grading count?') }}</summary>
+			<p class="tg-help-txt">{{ t('pulse', 'Identical spellings of an accepted answer count automatically. What you mark as correct gives everyone with this answer the points – also later in the results.') }}</p>
+		</details>
 		<p v-if="moreCount" class="tg-more">{{ t('pulse', '+{count} more', { count: moreCount }) }}</p>
 		<p class="tg-total">{{ n('pulse', '%n mention', '%n mentions', results.total) }}<span v-if="results.answers.length"> · {{ t('pulse', '{count} different', { count: distinctCount }) }}</span></p>
 	</div>
@@ -45,11 +76,14 @@
  * code comments" in docs/DEVELOPMENT.md).
  */
 import PulseIcon from './ui/PulseIcon.vue'
+import { t } from '../util/l10n.js'
 import ModerationControls from './ModerationControls.vue'
+import PulseSegmented from './ui/PulseSegmented.vue'
 
 export default {
 	name: 'TextGrading',
-	components: { PulseIcon, ModerationControls },
+	emits: ['flip', 'grade', 'moderate'],
+	components: { PulseIcon, ModerationControls, PulseSegmented },
 	props: {
 		results: { type: Object, required: true },
 		// read-only: same look, but without the grading buttons — this way
@@ -65,6 +99,18 @@ export default {
 		moderatable: { type: Boolean, default: false },
 		// Show the AI grading suggestion of each open answer (a.ai, desk only).
 		aiSuggest: { type: Boolean, default: false },
+		// The live desk: the block head "Grade answers" with its counts and the slot "actions".
+		desk: { type: Boolean, default: false },
+		// The results page: a notice how many answers wait for a grade and the
+		// word "open" at each open row (grading afterwards is a task there).
+		summary: { type: Boolean, default: false },
+		// A quiz: the notice adds that a grade also counts for the leaderboard.
+		quiz: { type: Boolean, default: false },
+	},
+	data() {
+		// Held-back answers the moderator chose to look at (F13), by answer key.
+		// The desk keys this component per question, so it starts covered again.
+		return { peeked: {} }
 	},
 	computed: {
 		acceptedList() {
@@ -79,26 +125,100 @@ export default {
 		moreCount() {
 			return this.distinctCount - this.results.answers.length
 		},
+		// Held back by the AI first: that is what needs a decision (F13).
+		rows() {
+			const list = this.results.answers || []
+			if (!this.moderatable) return list
+			return [...list.filter((a) => a.mod === 'held'), ...list.filter((a) => a.mod !== 'held')]
+		},
+		openCount() {
+			return (this.results.answers || []).filter((a) => this.isOpen(a)).length
+		},
+		gradeOptions() {
+			return [
+				{ value: true, label: t('pulse', 'Correct'), icon: 'check', tone: 'ok' },
+				{ value: false, label: t('pulse', 'Wrong'), icon: 'close', tone: 'no' },
+			]
+		},
+	},
+	methods: {
+		isOpen(a) {
+			return a.status !== 'accepted' && a.status !== 'rejected'
+		},
+		isHeld(a) {
+			return this.moderatable && !this.readonly && a.mod === 'held'
+		},
+		covered(a) {
+			return this.isHeld(a) && !this.peeked[a.norm]
+		},
+		// The answer as buttons name it: covered, a neutral name instead of the text.
+		shownName(a) {
+			return this.covered(a) ? t('pulse', 'the held-back answer') : a.sample
+		},
+		suggestionLabel(a) {
+			return a.ai ? t('pulse', 'Suggestion: correct') : t('pulse', 'Suggestion: wrong')
+		},
+		// Show a held-back answer; the button goes away, so the focus stays on its row.
+		peek(a, ev) {
+			const row = ev && ev.currentTarget && ev.currentTarget.closest ? ev.currentTarget.closest('li') : null
+			this.peeked = { ...this.peeked, [a.norm]: true }
+			if (row) this.$nextTick(() => row.focus({ preventScroll: true }))
+		},
+		// accepted -> Correct, rejected -> Wrong, open -> nothing chosen yet
+		// The filter state of an answer in words, under its text (the eye carries it as a shape).
+		modNote(state) {
+			return {
+				pending: t('pulse', 'Checking …'),
+				held: t('pulse', 'AI flagged'),
+				hidden: t('pulse', 'Hidden'),
+			}[state] || ''
+		},
+		gradeValue(status) {
+			return status === 'accepted' ? true : status === 'rejected' ? false : null
+		},
 	},
 }
 </script>
 
 <style scoped>
 /* em -> scales with the container font-size (phone/moderator small, projector large). */
-.text-grading { width: 100%; font-size: inherit; }
+.text-grading { width: 100%; font-size: inherit; container-type: inline-size; }
 .tg-accepted { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em; margin-bottom: 0.7em; }
 .tg-accepted-label { font-size: 0.85em; color: var(--pulse-text-2); }
 .tg-chip { font-size: 0.85em; }
-.tg-hint { font-size: 0.85em; color: var(--pulse-text-2); margin: 0 0 0.8em; }
+.tg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4em 0.75em; margin: 0 0 0.6em; }
+.tg-title { margin: 0; font-size: 1em; }
+.tg-meta { font-size: 0.85em; color: var(--pulse-text-2); }
+.tg-head-end { margin-inline-start: auto; min-width: 0; }
+.tg-task { margin: 0 0 0.8em; }
+.tg-task strong { display: block; }
+.tg-open { font-size: 0.8em; font-weight: 600; color: var(--pulse-warning); white-space: nowrap; }
+.tg-covered { font-style: italic; color: var(--pulse-text-2); }
+.tg-peek { flex: 0 0 auto; }
+.tg-row:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: -2px; }
+.tg-help { margin-top: 0.6em; font-size: 0.85em; }
+.tg-help-sum { cursor: pointer; color: var(--pulse-text-2); min-height: 32px; display: inline-flex; align-items: center; }
+.tg-help-sum:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; border-radius: var(--pulse-r-el); }
+.tg-help-txt { margin: 0.3em 0 0; max-width: 60ch; }
+@media (max-width: 759px) { .tg-help-sum { min-height: 44px; } }
 .tg-list { list-style: none; margin: 0; padding: 0; }
-.tg-row { display: flex; align-items: center; gap: 0.75em; padding: 0.5em 0.25em; border-bottom: 1px solid var(--pulse-border); }
+/* One row per answer (E9): count · text · (AI) · Correct/Wrong · eye. Where the list
+   is narrow (the desk's side panel, a phone) the actions take a second line —
+   never more; from 560 px of list width everything stands in one line. */
+.tg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75em; padding: 0.5em 0.25em; border-bottom: 1px solid var(--pulse-border); }
+.tg-list.is-acting .tg-row { display: grid; grid-template-columns: 3.2em minmax(0, 1fr); column-gap: 0.75em; row-gap: 0.4em; }
+.tg-list.is-acting .tg-row > .tg-actions { grid-column: 2; justify-self: start; flex-wrap: wrap; }
+@container (min-width: 560px) {
+	.tg-list.is-acting .tg-row { display: flex; flex-wrap: nowrap; }
+	.tg-list.is-acting .tg-row > .tg-actions { margin-inline-start: auto; }
+}
 .tg-count { flex: 0 0 auto; min-width: 3ch; text-align: right; color: var(--pulse-text-2); font-variant-numeric: tabular-nums; font-weight: 700; }
-.tg-text { flex: 1; font-weight: 600; word-break: break-word; }
+.tg-text { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .tg-row.is-accepted .tg-text { color: var(--pulse-success); }
 .tg-row.is-rejected .tg-text { text-decoration: line-through; opacity: 0.6; }
-.tg-row { flex-wrap: wrap; }
-.tg-text { flex-basis: 8em; min-width: 6em; }
-.tg-row.mod-hidden .tg-text { opacity: 0.55; font-style: italic; }
+.tg-row.mod-hidden .tg-text { font-style: italic; color: var(--pulse-text-2); }
+.tg-note { display: block; font-size: 0.8em; font-weight: 400; font-style: normal; color: var(--pulse-text-2); }
+.tg-note.is-held { color: var(--pulse-warning); font-weight: 600; }
 .tg-row.mod-held { background: var(--pulse-warning-soft); }
 .tg-ai {
 	appearance: none; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.3em;
@@ -109,18 +229,8 @@ export default {
 .tg-ai.is-wrong { color: var(--pulse-error); }
 .tg-ai:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; }
 .tg-ai:disabled { opacity: 0.55; cursor: default; }
-.tg-actions { flex: 0 0 auto; display: flex; gap: 0.4em; }
-.tg-btn {
-	appearance: none; width: 2.75em; min-width: 44px; height: 2.75em; min-height: 44px; border-radius: var(--pulse-r-el);
-	border: 2px solid var(--pulse-border-strong); background: var(--pulse-bg);
-	color: var(--pulse-text-2); cursor: pointer;
-	display: inline-flex; align-items: center; justify-content: center; padding: 0;
-}
-.tg-btn:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; }
-/* busy: Nextcloud greys out disabled <button>s — the look stays, just dimmed. */
-.tg-btn:disabled { opacity: 0.55; cursor: default; background: var(--pulse-bg); color: var(--pulse-text-2); border-color: var(--pulse-border-strong); }
-.tg-ok.is-on { background: var(--pulse-success); border-color: var(--pulse-success); color: #fff; }
-.tg-no.is-on { background: var(--pulse-error); border-color: var(--pulse-error); color: #fff; }
+.tg-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 0.5em; }
+.tg-grade { font-size: 0.9em; }
 /* read-only status badge */
 .tg-status { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.25em; font-weight: 800; font-size: 0.85em; }
 .tg-status.is-accepted { color: var(--pulse-success); }

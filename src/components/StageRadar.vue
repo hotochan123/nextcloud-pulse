@@ -160,7 +160,7 @@ export default {
 		window.addEventListener('resize', this._onResize)
 		this.relayout()
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		window.removeEventListener('resize', this._onResize)
 		this._gen = (this._gen || 0) + 1
 	},

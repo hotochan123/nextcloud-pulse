@@ -17,7 +17,7 @@
 //   composer feeds, with the number it cuts or clamps to (a literal or a
 //   class constant).
 // - Vue: the <input> elements below ref="composer", parsed with
-//   vue-template-compiler (v-if/v-else branches included).
+//   @vue/compiler-sfc (v-if/v-else branches included).
 // - FIELDS and CLAMPS below say which input feeds which value in which
 //   builder. How the draft becomes the request body is pinned separately,
 //   in dev/unit/question-types.test.mjs.
@@ -26,7 +26,7 @@
 // server code points; the server cut stays the safety net for the rest.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import compiler from 'vue-template-compiler'
+import { parse } from '@vue/compiler-sfc'
 
 let passed = 0
 const failures = []
@@ -63,12 +63,9 @@ const FIELDS = [
 	['draft.cornerLabels[2]', 'buildCorners', '$c'],
 	['draft.cornerLabels[3]', 'buildCorners', '$c'],
 ]
-// Composer text inputs without a maxlength, on purpose.
-const UNCUT = {
-	// The server rejects an overlong question with a message instead of
-	// cutting it, and the limit is an admin setting the page does not know.
-	'draft.question': 'rejected with a message, configurable limit',
-}
+// Composer text inputs without a maxlength, on purpose (none left: the
+// question is a textarea now, see its own test below).
+const UNCUT = {}
 // [v-model.number of a composer number input, DeckService builder, what that
 // builder clamps with max(lo, min(hi, …)) for this field]
 const CLAMPS = [
@@ -151,16 +148,19 @@ function pick(list, name, value, what) {
 }
 
 // ── src/Moderator.vue ────────────────────────────────────────────────────
-const sfc = compiler.parseComponent(readFileSync(new URL('../../src/Moderator.vue', import.meta.url), 'utf8'))
-const { ast, errors } = compiler.compile(sfc.template.content)
-// Elements of the template AST, including the v-else/v-else-if branches,
-// which hang off the v-if element instead of its parent.
+const { descriptor, errors } = parse(readFileSync(new URL('../../src/Moderator.vue', import.meta.url), 'utf8'))
+const ast = descriptor.template.ast
+// Elements of the template AST (v-if/v-else branches are siblings there),
+// each with attrsMap: attribute or directive as written => its value.
 function* walk(node) {
-	if (!node || node.type !== 1) return
-	yield node
+	if (!node) return
+	if (node.type === 1) {
+		node.attrsMap = Object.fromEntries((node.props || []).map((p) => (p.type === 6
+			? [p.name, p.value ? p.value.content : '']
+			: [p.rawName, p.exp ? p.exp.content : ''])))
+		yield node
+	}
 	for (const child of node.children || []) yield* walk(child)
-	for (const cond of node.ifConditions || []) if (cond.block !== node) yield* walk(cond.block)
-	for (const slot of Object.values(node.scopedSlots || {})) yield* walk(slot)
 }
 const composer = [...walk(ast)].filter((n) => n.attrsMap.ref === 'composer')
 const INPUTS = composer.length === 1
@@ -215,6 +215,20 @@ test('every composer text input is either in FIELDS or cut nowhere on purpose', 
 	for (const model of Object.keys(UNCUT)) assert.equal(input(model).maxlength, undefined, model)
 })
 
+test('the question is one textarea without a maxlength, counted against questionMax', () => {
+	// The server rejects an overlong question with a message instead of cutting
+	// it, and the limit is an admin setting: the counter shows it, nothing cuts.
+	const areas = [...walk(composer[0])].filter((n) => n.tag === 'textarea' && n.attrsMap[':value'] === 'draft.question')
+	assert.equal(areas.length, 1, 'exactly one composer <textarea :value="draft.question">')
+	assert.equal(areas[0].attrsMap.maxlength, undefined)
+	assert.equal(areas[0].attrsMap[':maxlength'], undefined)
+	assert.equal(areas[0].attrsMap.id, 'pulse-question')
+	const labels = [...walk(composer[0])].filter((n) => n.tag === 'label' && n.attrsMap.for === 'pulse-question')
+	assert.equal(labels.length, 1, 'the question has its label')
+	assert.match(descriptor.script.content, /questionMax: questionMaxOf\(loadState\('pulse', 'questionMax', 1000\)\)/)
+	assert.equal([...walk(composer[0])].filter((n) => n.tag === 'input' && n.attrsMap['v-model'] === 'draft.question').length, 0)
+})
+
 test('the scale\'s number fields offer exactly the range DeckService clamps to', () => {
 	// scaleMax is read into $max first and clamped in a second statement.
 	assert.match(method('buildScale'), /\$max = Input::int\(\$data\['scaleMax'\]/)
@@ -235,9 +249,20 @@ test('the explanation textarea stops at the length DeckService keeps', () => {
 	const areas = [...walk(composer[0])].filter((n) => n.tag === 'textarea' && n.attrsMap['v-model'] === 'draft.explanation')
 	assert.equal(areas.length, 1, 'exactly one composer <textarea v-model="draft.explanation">')
 	assert.equal(areas[0].attrsMap[':maxlength'], 'explainMax')
-	assert.match(sfc.script.content, /explainMax: EXPLANATION_MAX\b/)
+	assert.match(descriptor.script.content, /explainMax: EXPLANATION_MAX\b/)
 	const js = readFileSync(new URL('../../src/util/question-types.js', import.meta.url), 'utf8')
 	assert.equal(Number((js.match(/export const EXPLANATION_MAX = (\d+)/) || [])[1]), len)
+})
+
+test('the slide text textarea stops at the length DeckService keeps', () => {
+	// The same binding as the explanation: slideTextMax from SLIDE_TEXT_MAX.
+	const { len } = pick(cuts('buildSlideText'), 'buildSlideText', '$text', 'mb_substr()')
+	const areas = [...walk(composer[0])].filter((n) => n.tag === 'textarea' && n.attrsMap['v-model'] === 'draft.text')
+	assert.equal(areas.length, 1, 'exactly one composer <textarea v-model="draft.text">')
+	assert.equal(areas[0].attrsMap[':maxlength'], 'slideTextMax')
+	assert.match(descriptor.script.content, /slideTextMax: SLIDE_TEXT_MAX\b/)
+	const js = readFileSync(new URL('../../src/util/question-types.js', import.meta.url), 'utf8')
+	assert.equal(Number((js.match(/export const SLIDE_TEXT_MAX = (\d+)/) || [])[1]), len)
 })
 
 console.log(`\n==== composer limits: ${passed} ok / ${failures.length} failed ====`)

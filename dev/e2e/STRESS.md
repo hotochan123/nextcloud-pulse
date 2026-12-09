@@ -17,8 +17,8 @@ A new question type, field or view adds its own cases here in the same job.
 Strings below are exact; `×n` means the text repeated n times with a space.
 
 Limits of the server (`lib/Service/DeckService.php`, `Limits.php`): question
-1000 characters, option 200, free-text answer 100, explanation 500, 2–8
-options or pairs, nickname 24, scale range up to 20.
+1000 characters (a slide heading too), option 200, free-text answer 100, explanation and slide text 500, 2–8
+options or pairs, nickname 24, scale range up to 20; audience question 280, its name 32.
 
 ## S1 Length at the limit
 
@@ -43,6 +43,7 @@ options or pairs, nickname 24, scale range up to 20.
 | S2.5 | Free-text answer of 100 characters without a space: `a` ×100 joined | answer tiles and the desk list |
 | S2.6 | Word-cloud entry of 100 characters without a space | the cloud's biggest word wider than the stage |
 | S2.7 | Nickname `WWWWWWWWWWWWWWWWWWWWWWWW` (24) | leaderboard, podium, live players |
+| S2.8 | The longest generated nickname, `Schmetterling 99` (16), as a pick on the phone's name form ("Generated nicknames"), 320 px wide and at zoom 200 %, German | the three picks and "Roll again" wrap inside the screen, nothing cut |
 
 ## S3 Tall and unusual glyphs
 
@@ -103,6 +104,13 @@ options or pairs, nickname 24, scale range up to 20.
 | S8.4d | Scale 1–20 with 400 votes, so the counts above the 20 columns have two digits, on the phone and zoomed | counts and axis numbers wider than a column; the label of a tapped column inside the screen (case `histtap`) |
 | S8.5 | Image question with S1.1, once with a tall portrait image (600×2000) and once with a panorama (3000×400) | image and text share the stage |
 | S8.6 | Word cloud with up to 5 words per answer, each word 30 letters | |
+| S8.7 | Slide with S1.1 as the heading and a text of 500 characters (a line break, descenders), no image | heading and text share the stage; both show whole |
+| S8.7b | Slide with S1.2 as the heading, the 500-character text and a tall portrait image (600×2000), in a quiz, the last entry (the quiz ends on it) | image, heading and text beside each other; final standings after a slide |
+| S8.7c | Slide as S8.7b with a panorama (3000×400), in a poll | wide image above little height |
+| S8.7d | Slide with the heading `?` and no text | tiny content must not stretch or centre oddly |
+| S8.7e | Slide with S5.1 as the heading and a text `<i>kursiv</i> {{ room.code }}` + line break + `Zeile  zwei` + empty line + `<script>alert(1)</script>` | markup and template syntax stay text, line breaks show |
+| S8.7f | Slide with S1.1 as the heading, the 500-character text and a tall portrait image (600×2000) in a self-paced quiz: the phone shows it as a card with "Next" (case `pacedslides`) | heading, text and image on a 390 px phone with the button in reach |
+| S8.8 | Matching as S8.3 with "Partial credit" on and 400 answers, revealed: the line "… right · … partly right – average … %" with three-digit counts under the result (case `partial`) | an extra line on a full stage |
 
 ## S9 Viewing conditions
 
@@ -112,6 +120,50 @@ options or pairs, nickname 24, scale range up to 20.
 | S9.2 | Browser zoom 200 % on the desk and the phone; the system's large text setting on the phone | text grows, boxes must follow |
 | S9.3 | Projector in a browser window with tab and address bar, and in full screen | 945 vs 1080 high at 1920 wide |
 | S9.4 | Projector below the minimum size (1024×600), light and dark (German), lobby and a question with votes | the size note at the bottom edge must cover nothing, the stage fits above it |
+
+## S10 Audience questions
+
+The server keeps 280 characters of a question and 32 of a name. The case `qa` sends each one, puts it on the
+projector and checks it there (1280×720 dark, 1920×1080 light), on the desk (laptop light, tablet dark) and on the
+phone (dark, German).
+
+| id | case | why |
+|----|------|-----|
+| S10.1 | Question of 280 characters (`Welche der folgenden Aussagen über Ludwig van Beethoven sind korrekt?` ×5, cut), name `Donaudampfschifffahrtsgesellsc` (30) | longest question at its biggest type step on the projector, a long name next to the votes |
+| S10.2 | Question of 280 characters without a space (`Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung` ×4 joined, cut) | breaking anywhere on stage, desk row and phone card |
+| S10.3 | Question `ما هي عاصمة ألمانيا؟ برلين أم Bonn؟`, name `محمد` | right-to-left text with a Latin word, right-to-left name |
+| S10.4 | Question ``<b>Fett?</b> **Stern** `Code` &amp; &lt;script&gt;alert(1)&lt;/script&gt; {{ room.code }}`` | markup and template syntax stay text |
+
+## S11 To Knorke board
+
+The case `knorke` sends these and checks the dialog on a laptop (light) and a 390 px phone (dark) and the notes in
+the board's snapshot.
+
+| id | case | why |
+|----|------|-----|
+| S11.1 | Room title of 80 characters (S1.6) and a word-cloud question of 1000 characters (S1.1): the suggested board title | the title field holds "<room> – <question>" cut to 200 characters, the dialog stays on the screen |
+| S11.2 | A board of 200 characters without a space (`Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung` ×3 joined, cut) in the list of existing boards | the select stays inside the dialog on a phone |
+| S11.3 | Free-text answers `<b>Fett?</b> **Stern** {{ room.code }}` and `a` ×100 | arrive on the board as literal note text, nothing interpreted |
+| S11.4 | 120 answers held back by the AI (`badword1` … `badword120`) and 3 still in the check (`slowpokea`, `slowpokeb`, `slowpokec`), the mind map dialog on a 390 px phone (dark), case `knorkeheld` | the hint "120 answers held back by the AI, 3 still in check, not sent. Show or hide them on the desk." under the send button wraps inside the dialog |
+
+## S12 Mind map to Knorke
+
+The case `mindmap` checks the desk with the button "Mind map to Knorke" on a 390 px phone (dark) and a tablet
+(light), and the dialog on the phone.
+
+| id | case | why |
+|----|------|-----|
+| S12.1 | Six themes with titles past the 60-character cut and examples of 40 characters (the cut of a word), the button below them | the theme list and both buttons wrap inside the desk column, nothing runs past the screen |
+| S12.2 | The button after sending: "Mind map sent at hh:mm to board" plus a board title of 200 characters without a space | the line wraps inside the button, the button stays inside the desk column |
+
+## S13 Desk hint on reactions
+
+The case `deskhint` checks the strips at the top of the desk on a 1280×720 laptop (light), a tablet (dark) and a
+390 px phone (dark).
+
+| id | case | why |
+|----|------|-----|
+| S13.1 | Both strips at once with three-digit counts: "❓ 120 people have a question" and "🐢 999 people would like you to slow down" | the text wraps beside the emoji and "OK", both strips stay inside the desk header, the main action stays reachable |
 
 ## Design rounds
 
@@ -125,3 +177,115 @@ short text is not taken.
 A display bug found by hand becomes a case here first (smallest content that
 shows it), then the fix. The E2E runs the whole catalog; a case may set the
 views and states it applies to.
+
+## S14 Deck file import preview
+
+The case `deckfile` reads a file with these questions in the import dialog (preview) on a laptop (light) and on
+phones of 390 and 360 px (dark).
+
+| id | case | why |
+|----|------|-----|
+| S14.1 | A question of 1000 characters (S1.1) in the preview list | the whole question wraps inside the dialog, the checkbox stays 22 px beside it |
+| S14.2 | Question `Wer trägt die Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenherstellerinnung?` (S2.1) | one word wider than the phone breaks inside the list |
+| S14.3 | An invalid question whose reason is long: a choice with eight 200-character options (S1.3) but no correct answer in a quiz, next to a question with nine options | the reason line under the question wraps, the disabled row keeps its size |
+
+## S15 Import from other tools (GIFT)
+
+The case `deckfile` reads a GIFT file with these questions in the import dialog on phones of 390 and 360 px (dark).
+
+| id | case | why |
+|----|------|-----|
+| S15.1 | An essay question (GIFT `{}`, not supported) with a stem of 1000 characters (S1.1) | the row shows "Not supported" and the reason under the wrapped stem, nothing runs past the dialog |
+| S15.2 | An essay question with the Danube word (S2.1) | one word wider than the phone breaks inside the list next to the disabled checkbox |
+
+## S16 Import from Moodle (Moodle XML)
+
+The case `deckfile` reads a Moodle XML file with two categories in the import dialog on the laptop and on phones of
+390 and 360 px (dark).
+
+| id | case | why |
+|----|------|-----|
+| S16.1 | A category of 200 characters made of the Danube word (no space) | the group head with its tick and "n of m" breaks inside the dialog, nothing runs past it |
+| S16.2 | A single choice with a table and a 50 % answer under the Danube-word stem (S2.1) | the notice "Display simplified. Only the full-mark answer counts in Pulse." stands under the wrapped stem, not over other text |
+
+## S17 Desk content by question type
+
+The case `deskcontent` checks the desk's work area at 1366×768, 1440×900, 820×1180 and 390×844 (light and dark).
+
+| id | case | why |
+|----|------|-----|
+| S17.1 | Leaderboard on the desk with 14 players tied on one place, twelve of them named with 24 letters without a space (`Donaudampfschifffahrtsga` …), as one rank group and on the compact podium | a group of long names breaks inside its row and its card, the points stay readable |
+| S17.2 | A word the AI held back (fake AI: `badword`) next to a word of 30 letters, covered and after "View", on the laptop and a 390 px phone | the covered row and its buttons fit, the word appears only after "View" |
+
+## S18 Deck room settings
+
+The case `settings` checks the line "How the session runs: …" under the deck title and its dialog at 1440×900
+(light), 820×1180 and 390×844 (dark, the account in German).
+
+| id | case | why |
+|----|------|-----|
+| S18.1 | The longest room title (S1.6, words of 30 letters) above the line, every setting of a moderated quiz in words | the line wraps between its words under a title that wraps itself, "Change" stays on screen |
+| S18.2 | The dialog in German on a 390 px phone: "Auflösung nach jeder Frage" next to "Auflösung am Ende", every switch with its sentence | the choices wrap inside the dialog, every switch 44 px, the dialog scrolls to "Fertig", nothing sideways |
+
+## S19 Deck rows and right column
+
+The case `deckside` checks the deck's rows and its right column ("Last round", "Get questions", "Access") at
+1366×768 (dark), 1440×900 (light), 820×1180 (dark) and 390×844 (light and dark).
+
+| id | case | why |
+|----|------|-----|
+| S19.1 | The longest room title (S1.6) above a deck of a 1000-character question (S1.1), the Danube word (S2.1) with an image and 120 s, and a right-to-left question (S4.1); every row's meta line "type · time · solution · with image" | rows wrap their question beside the play icon and the ⋯, the meta line wraps between its parts, the column sits right of the list from 1200 px and under it below, nothing sideways, 44 px row actions and no play icon on the phone |
+
+## S20 Composer at the row
+
+The case `rowcomposer` opens the composer in each row of a stress deck at 1366×768, 1440×900, 820×1180 and
+390×844, light and dark.
+
+| id | case | why |
+|----|------|-----|
+| S20.1 | The composer open in the row of a 1000-character question (S1.1), of the Danube word with a Danube answer and 120 s (S2.1), and of a right-to-left question with Arabic and Hebrew answers (S4.1) | the form takes the full width under the row's line, nothing sideways, the question field stops at six lines, one filled button, every button of the composer 44 px below 760 px |
+
+## S21 Type choice and correct switch
+
+The case `typepick` opens the type grid at the end and in a row of a stress deck (S1.1, S2.1, S4.1) at 1366×768,
+1440×900, 820×1180 and 390×844, light and dark, and the composer of the S2.1 question on a 390 px phone.
+
+| id | case | why |
+|----|------|-----|
+| S21.1 | The type grid with the German type names (the longest, "Mehrfachauswahl", "Überschrift und Text, keine Antwort.") at the end of the deck and below the first row | no name wraps or is cut, the sentences wrap inside their tile, nothing sideways; on the phone one column with 64 px tiles and the bar's start quiet |
+| S21.2 | Multiple answers with the Danube answer and three short ones on a 390 px phone | each correct switch 44 px without the word, every answer field at least 220 px wide, nothing sideways |
+
+## S22 Room list rows
+
+The case `roomlist` opens "My rooms" with rooms of the longest title (S1.6), the Danube word as a title (S2.1, cut
+to the 80 characters the server keeps), a right-to-left title (S4.1) and an untitled room at 1366×768 (dark),
+1440×900 (light), 820×1180 (dark) and 390×844 (light and dark).
+
+| id | case | why |
+|----|------|-----|
+| S22.1 | Rows of the S1.6, S2.1 and S4.1 titles beside an untitled room with "Set title", rows with a state chip ("Open · 1 of 2 finished", the longer "Practice run · running" and "Practice run · open" with their dot) and a results button | the title wraps inside its column, the columns sit under their header from 1200 px and stack below the title on a tablet and phone, nothing sideways or over other text, one filled button ("New room"), the row's buttons 44 px below 760 px |
+| S22.2 | The start page in its other states: a search for the S2.1 word without a hit, the "New room" dialog with its error and with the S1.6 title, the landing (no rooms of my own), the list that could not load and "This room no longer exists" | the sentence of no hit wraps with the search word, the dialog's error and title stay inside it, the landing's three buttons, the notice and the gone page fit; nothing sideways or over other text, one filled button, the head, the tools, the dialog and every button 44 px below 760 px |
+
+## S23 Summary as an overview
+
+The case `overview` opens the summary of a quiz whose title is the longest (S1.6), with a question of 1000
+characters (S1.1), the Danube word as a question and an option (S2.1) and a right-to-left question (S4.1), played
+by three phones with the widest nickname (24 × W), a Latin one with a diacritic and an Arabic one, at 1366×768
+(dark) and 390×844 (light, "Jump to …" opened). Audience questions (S10) and the desk's reaction hints (S13) do
+not appear on the summary.
+
+| id | case | why |
+|----|------|-----|
+| S23.1 | The header with the S1.6 title, the tiles with the widest nickname in "First place", the jump marks and the blocks of the S1.1, S2.1 and S4.1 questions | the title and the jump marks end with an ellipsis on one line, the blocks wrap, nothing sideways or over other text, no filled button |
+| S23.2 | A free-text question with three open answers: the Danube word twice (one word of 148 letters), a sentence of 215 characters and a right-to-left sentence, shown with the notice "3 answers not graded yet", the word "open" and the choice Correct/Wrong | the answers wrap inside their row, "· open" and the choice stay inside the block (second line when narrow), nothing sideways |
+
+## S24 Edit conflict in the composer
+
+The case `editconflict` saves question 1 of a shared quiz as a colleague while the owner has it open, then saves
+the owner's input, at 1366×768, 1440×900, 820×1180 and 390×844, light and dark. The colleague's display name is
+the S2.1 word without its end (58 letters, no break point), the owner's question
+the S2.1 question.
+
+| id | case | why |
+|----|------|-----|
+| S24.1 | The notice on top of the composer: "<58-letter name> changed this question at <time>" and six differing field groups (Type, Question, Answers, Solution, Time, Explanation), with "Save my version", "Use the version of <58-letter name>" and "Cancel" | the name wraps inside the notice and inside its button, nothing sideways or past the composer, one filled button, every button of the composer 44 px below 760 px |

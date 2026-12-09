@@ -102,12 +102,14 @@ import { serverMessage } from '../toast.js'
 import { COUNT_DEFAULT, COUNT_MAX, COUNT_MIN, PICK_MIMES, TOPIC_MAX, baseName, pickedQuestions, toPollBody } from '../util/ai-draft.js'
 import PulseIcon from './ui/PulseIcon.vue'
 import PulseSegmented from './ui/PulseSegmented.vue'
+import { refocus, wrapTab } from '../util/focus.js'
 
 const POLL_EVERY = 2000
 const POLL_LIMIT = 5 * 60 * 1000
 
 export default {
 	name: 'AiDraftDialog',
+	emits: ['notice', 'conflict', 'added', 'done', 'cancel'],
 	components: { PulseIcon, PulseSegmented },
 	props: {
 		code: { type: String, required: true },
@@ -156,11 +158,10 @@ export default {
 		document.addEventListener('keydown', this.onDocKey)
 		this.$nextTick(() => (this.$refs.topic || this.$refs.dialog).focus())
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.stopPolling()
 		document.removeEventListener('keydown', this.onDocKey)
-		const el = this.returnFocus
-		if (el && el.isConnected && typeof el.focus === 'function') el.focus()
+		refocus(this.returnFocus)
 	},
 	methods: {
 		t,
@@ -314,16 +315,7 @@ export default {
 			if (e.key !== 'Tab') return
 			const els = Array.from(this.$refs.dialog.querySelectorAll('button, input, textarea, select, [tabindex="0"]'))
 				.filter((el) => !el.disabled && el.getAttribute('tabindex') !== '-1' && el.offsetParent !== null)
-			if (!els.length) return
-			const first = els[0]
-			const last = els[els.length - 1]
-			if (e.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.dialog)) {
-				e.preventDefault()
-				last.focus()
-			} else if (!e.shiftKey && document.activeElement === last) {
-				e.preventDefault()
-				first.focus()
-			}
+			wrapTab(e, this.$refs.dialog, els)
 		},
 	},
 }

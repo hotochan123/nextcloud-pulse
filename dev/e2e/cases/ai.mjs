@@ -8,17 +8,14 @@
 // through the same route (API).
 
 import { api, appApi, dav, expect, expectLayout, until } from '../lib/harness.mjs'
-import { confirmAiNotice, expectEqual, startRoom } from '../lib/flows.mjs'
+import { confirmAiNotice, expectEqual, openTypeGrid, startRoom } from '../lib/flows.mjs'
 
-const AI_BUTTON = { name: 'Draft questions with AI' }
+const AI_BUTTON = { name: 'Draft with AI', exact: true }
+const AI_DIALOG = { name: 'Draft questions with AI' }
 
-// A new room opens with the composer already open; otherwise open it (empty deck or not).
+// A new question starts with the type grid (the empty deck shows it already); the AI button sits there.
 async function openComposer(page) {
-	const composer = page.locator('.composer')
-	const opener = page.getByRole('button', { name: 'Add the first question' }).or(page.getByRole('button', { name: '+ Add question' }))
-	await composer.or(opener).first().waitFor()
-	if (!(await composer.isVisible())) await opener.first().click()
-	await composer.waitFor()
+	await openTypeGrid(page)
 }
 
 export async function ai(world) {
@@ -32,16 +29,16 @@ export async function ai(world) {
 	const pollCode = await startRoom(page, 'poll')
 	world.track(pollCode)
 	await openComposer(page)
-	expect(await page.locator('.composer').getByRole('button', AI_BUTTON).count() === 0, 'no AI button in a poll')
+	expect(await page.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).count() === 0, 'no AI button in a poll')
 
 	// a quiz has it
 	const code = await startRoom(page, 'quiz')
 	world.track(code)
 	await openComposer(page)
-	await page.locator('.composer').getByRole('button', AI_BUTTON).click()
-	const dialog = page.getByRole('dialog', AI_BUTTON)
+	await page.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).click()
+	const dialog = page.getByRole('dialog', AI_DIALOG)
 	await dialog.waitFor()
-	await expectLayout(page, '.pulse-mod', 'composer with the AI button')
+	await expectLayout(page, '.pulse-mod', 'type grid with the AI button')
 
 	// an answer without JSON: a clear message, the topic stays
 	const topic = dialog.getByRole('textbox', { name: 'Topic' })
@@ -92,7 +89,7 @@ export async function ai(world) {
 	const composer = page.locator('.composer')
 	await composer.waitFor()
 	expectEqual(await composer.getByPlaceholder('Your question …').inputValue(), texts[5], 'composer shows the drafted question')
-	const marks = await composer.locator('.opt-correct').evaluateAll((els) => els.map((el) => el.classList.contains('is-on')))
+	const marks = await composer.locator('.pulse-correct').evaluateAll((els) => els.map((el) => el.getAttribute('aria-checked') === 'true'))
 	expectEqual(marks, [true, false, true, false], 'composer marks the drafted solution')
 	expect(await composer.getByRole('button', AI_BUTTON).count() === 0, 'no AI button while editing a question')
 
@@ -100,8 +97,8 @@ export async function ai(world) {
 	const tab = await world.page('tablet', 'dark', { moderator: true, label: 'tablet-dark' })
 	await tab.goto(page.url())
 	await openComposer(tab)
-	await tab.locator('.composer').getByRole('button', AI_BUTTON).click()
-	const tabDialog = tab.getByRole('dialog', AI_BUTTON)
+	await tab.locator('.pulse-type-pick').getByRole('button', AI_BUTTON).click()
+	const tabDialog = tab.getByRole('dialog', AI_DIALOG)
 	await tabDialog.getByRole('textbox', { name: 'Topic' }).fill('A very long topic about the slow movement of continental plates over millions of years')
 	await tabDialog.getByRole('button', { name: 'Draft questions', exact: true }).click()
 	await until(async () => await tabDialog.locator('.aid-q').count() === 6, 'preview on the tablet', 30000)

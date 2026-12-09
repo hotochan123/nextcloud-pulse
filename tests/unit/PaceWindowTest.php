@@ -166,6 +166,29 @@ class PaceWindowTest extends TestCase {
         $this->assertSame([5, '[11,12,13]', self::NOW, 0, true, 'each'], $this->opened);
     }
 
+    public function testSlidesJoinTheFrozenOrderAsNegativeIds(): void {
+        // At their own pace the phone shows a slide as a card on the way; order()
+        // keeps counting questions only.
+        $this->deck = [$this->poll(11, 'slide'), $this->poll(12), $this->poll(13, 'slide'), $this->poll(14)];
+        $this->ok(fn () => $this->service->openWindow($this->room(), 0, null, null));
+        $this->assertSame('[-11,12,-13,14]', $this->opened[1]);
+
+        $opened = $this->room(openedAt: self::NOW);
+        $opened->setDeckOrder($this->opened[1]);
+        $this->assertSame([12, 14], PaceService::order($opened));
+        $this->assertSame(
+            [['pollId' => 11, 'slide' => true], ['pollId' => 12, 'slide' => false], ['pollId' => 13, 'slide' => true], ['pollId' => 14, 'slide' => false]],
+            PaceService::entries($opened),
+        );
+        $this->assertSame(2, PaceService::windowView($opened, self::NOW, 0)['total']);
+    }
+
+    public function testDeckOfOnlySlidesCannotOpen(): void {
+        $this->deck = [$this->poll(11, 'slide')];
+        $this->invalid(fn () => $this->service->openWindow($this->room(), 0, null, null), 'Add at least one question first.');
+        $this->assertNull($this->opened);
+    }
+
     public function testDefaultsForHomework(): void {
         $this->ok(fn () => $this->service->openWindow($this->room(), self::NOW + 3600, null, null));
         $this->assertSame([5, '[11,12,13]', self::NOW, self::NOW + 3600, false, 'end'], $this->opened);
@@ -482,10 +505,11 @@ class PaceWindowTest extends TestCase {
         return $room;
     }
 
-    private function poll(int $id): Poll {
+    private function poll(int $id, string $type = 'choice'): Poll {
         $poll = new Poll();
         $poll->setId($id);
         $poll->setRoomId(5);
+        $poll->setType($type);
         return $poll;
     }
 }

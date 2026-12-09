@@ -13,10 +13,15 @@ use OCA\Pulse\Db\RoomMapper;
 use OCA\Pulse\Service\CodeGenerator;
 use OCA\Pulse\Service\DeckService;
 use OCA\Pulse\Service\Input;
+use OCA\Pulse\Service\AiBusyException;
 use OCA\Pulse\Service\JoinLimitException;
 use OCA\Pulse\Service\Limits;
 use OCA\Pulse\Service\PaceService;
 use OCA\Pulse\Service\PollImageService;
+use OCA\Pulse\Service\PollNotFoundException;
+use OCA\Pulse\Service\QaLimitException;
+use OCA\Pulse\Service\QaService;
+use OCA\Pulse\Service\ReactionService;
 use OCA\Pulse\Service\RoomGoneException;
 use OCA\Pulse\Service\RoomService;
 use OCA\Pulse\Service\StateService;
@@ -84,6 +89,17 @@ class PublicVoteController extends Controller {
     /** Brute-force action for unknown room codes (IThrottler). */
     public const CODE_ACTION = 'pulseRoomCode';
 
+    /**
+     * Requests for EXISTING rooms per blocked address within NEW_TOKEN_PERIOD
+     * (probeAllowed). Once an address is blocked for unknown codes, an
+     * existing room used to open all the same: a perfect oracle for which
+     * codes exist, limited only by the request rate. Phones already in the
+     * room never count; new ones behind a blocked address (a hall in which
+     * someone mistyped the code ten times) still get in, a script finds at
+     * most this many codes.
+     */
+    public const BLOCKED_HIT_LIMIT = 300;
+
     /** Name of the voter cookie on https with an empty webroot (see hostCookie()). */
     public const HOST_COOKIE = '__Host-' . Application::VOTER_COOKIE;
 
@@ -106,6 +122,16 @@ class PublicVoteController extends Controller {
      * is only counted as present once the window has moved on.
      */
     public const NEW_PRESENCE_LIMIT = 600;
+
+    /**
+     * Votes of one known token per room within VOTE_TOKEN_PERIOD seconds. A
+     * person answers, corrects, at most taps through a self-paced quiz; a
+     * script resending a new word cloud value in a loop (each one an AI
+     * check while "AI help" is on, each one a refetch on every phone) does not
+     * get far. A vote without a cookie counts towards NEW_TOKEN_LIMIT instead.
+     */
+    public const VOTE_TOKEN_LIMIT = 120;
+    public const VOTE_TOKEN_PERIOD = 60;
 
     /**
      * How long after the switch to __Host-pulse_vt a single legacy pulse_vt
@@ -136,6 +162,10 @@ class PublicVoteController extends Controller {
         private IURLGenerator $urlGenerator,
         private IAppConfig $appConfig,
         private Limits $limits,
+        // audience questions; null only in tests that do not reach them
+        private ?QaService $qa = null,
+        // live reactions; null only in tests that do not reach them
+        private ?ReactionService $reactions = null,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -308,7 +338,7 @@ class PublicVoteController extends Controller {
             // room (VoteService::countNewPlayer).
             $this->voteService->quizJoin($room, $token, Input::str($this->request->getParam('nickname')), $this->request->getRemoteAddress());
         } catch (JoinLimitException $e) {
-            // Self-paced: this address has added too many new players.
+            // This address has added too many new players.
             return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_TOO_MANY_REQUESTS);
         } catch (\InvalidArgumentException $e) {
             return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
@@ -345,6 +375,17 @@ class PublicVoteController extends Controller {
                 return $this->tooManyRequests();
             }
             $token = $this->codeGenerator->voterToken();
+        } else {
+            try {
+                $this->limiter->registerAnonRequest(
+                    'pulse-vote-' . $room->getId() . '-' . $token,
+                    self::VOTE_TOKEN_LIMIT,
+                    self::VOTE_TOKEN_PERIOD,
+                    $this->request->getRemoteAddress(),
+                );
+            } catch (IRateLimitExceededException) {
+                return $this->tooManyRequests();
+            }
         }
 
         try {
@@ -360,6 +401,8 @@ class PublicVoteController extends Controller {
                 $this->request->getParam('keyboard') === true || $this->request->getParam('keyboard') === 'true',
                 $pollId,
             );
+        } catch (AiBusyException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_TOO_MANY_REQUESTS);
         } catch (\InvalidArgumentException $e) {
             return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
         } catch (RoomGoneException) {
@@ -419,6 +462,212 @@ class PublicVoteController extends Controller {
         return $response;
     }
 
+    // ── Audience questions (QaService) ─────────────────────────────────────
+
+    /**
+     * The list of the tab "Questions": released and answered questions plus
+     * the phone's own. Polled with `?v=` while the tab is open: 204 when
+     * nothing changed. No cookie is issued and no heartbeat written: /state
+     * does both.
+     */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function questions(string $code): Response {
+        $room = $this->loadRoom($code);
+        if ($room === null) {
+            return $this->throttleUnknownCode();
+        }
+        $token = $this->voterCookie()['token'];
+        $version = $this->qa()->version($room);
+        $client = Input::str($this->request->getParam('v'));
+        if ($client !== '' && $client === $version) {
+            $response = new Response();
+            $response->setStatus(Http::STATUS_NO_CONTENT);
+            return $response;
+        }
+        $data = $this->qa()->publicList($room, $token);
+        $data['version'] = $version;
+        return new JSONResponse($data);
+    }
+
+    /**
+     * Send an audience question. Body: { text, name }. Needs the voter cookie
+     * (the phone has it from its first /state). Counts towards
+     * QaService::ADDR_ASKS per address and room.
+     */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function ask(string $code): JSONResponse {
+        $forbidden = $this->refuseCrossSite();
+        if ($forbidden !== null) {
+            return $forbidden;
+        }
+        $room = $this->loadRoom($code);
+        if ($room === null) {
+            return $this->throttleUnknownCode();
+        }
+        $token = $this->voterCookie()['token'];
+        if ($token === null) {
+            return new JSONResponse(['message' => $this->l10n->t('Please reload the page.')], Http::STATUS_BAD_REQUEST);
+        }
+        if (!$this->allowQa($room, 'ask', QaService::ADDR_ASKS)) {
+            return $this->tooManyRequests();
+        }
+        return $this->qaAnswer(fn () => $this->qa()->ask(
+            $room,
+            $token,
+            Input::str($this->request->getParam('text')),
+            Input::str($this->request->getParam('name')),
+        ), $room, $token);
+    }
+
+    /**
+     * Upvote a released question or take the vote back. Body: { up: bool }.
+     * Counts towards QaService::ADDR_VOTES per address and room.
+     */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function upvote(string $code, int $id): JSONResponse {
+        $forbidden = $this->refuseCrossSite();
+        if ($forbidden !== null) {
+            return $forbidden;
+        }
+        $room = $this->loadRoom($code);
+        if ($room === null) {
+            return $this->throttleUnknownCode();
+        }
+        $token = $this->voterCookie()['token'];
+        if ($token === null) {
+            return new JSONResponse(['message' => $this->l10n->t('Please reload the page.')], Http::STATUS_BAD_REQUEST);
+        }
+        $up = Input::flag($this->request->getParam('up'));
+        if ($up === null) {
+            return new JSONResponse(['message' => $this->l10n->t('Invalid request.')], Http::STATUS_BAD_REQUEST);
+        }
+        if (!$this->allowQa($room, 'vote', QaService::ADDR_VOTES)) {
+            return $this->tooManyRequests();
+        }
+        return $this->qaAnswer(fn () => $this->qa()->vote($room, $token, $id, $up), $room, $token);
+    }
+
+    /**
+     * The phone's own live reactions: { pressed: [kind, …] }. Without a voter
+     * cookie none (and no cookie is issued); never counts, never another
+     * phone's reactions.
+     */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function myReactions(string $code): JSONResponse {
+        $forbidden = $this->refuseCrossSite();
+        if ($forbidden !== null) {
+            return $forbidden;
+        }
+        $room = $this->loadRoom($code);
+        if ($room === null) {
+            return $this->throttleUnknownCode();
+        }
+        $token = $this->voterCookie()['token'];
+        $rx = $this->reactions ?? throw new \LogicException('ReactionService missing');
+        return new JSONResponse(['pressed' => $token === null ? [] : $rx->mine($room, $token)]);
+    }
+
+    /**
+     * One tap of the phone's reaction bar. Body: { kind, on? }, kind of
+     * ReactionService::KINDS: sets that kind pressed (on true) or not (on
+     * false); without "on" it switches the kind over.
+     * Needs the voter cookie; at most ReactionService::PER_PHONE taps per phone in
+     * ReactionService::WINDOW seconds and ReactionService::ADDR per address
+     * and room (429). The answer holds the phone's pressed kinds, no counts.
+     */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function react(string $code): JSONResponse {
+        $forbidden = $this->refuseCrossSite();
+        if ($forbidden !== null) {
+            return $forbidden;
+        }
+        $room = $this->loadRoom($code);
+        if ($room === null) {
+            return $this->throttleUnknownCode();
+        }
+        $token = $this->voterCookie()['token'];
+        if ($token === null) {
+            return new JSONResponse(['message' => $this->l10n->t('Please reload the page.')], Http::STATUS_BAD_REQUEST);
+        }
+        $kind = $this->request->getParam('kind');
+        if (!is_string($kind) || !in_array($kind, ReactionService::KINDS, true)) {
+            return new JSONResponse(['message' => $this->l10n->t('Invalid request.')], Http::STATUS_BAD_REQUEST);
+        }
+        try {
+            $this->limiter->registerAnonRequest(
+                'pulse-rx-' . $room->getId(),
+                ReactionService::ADDR,
+                ReactionService::ADDR_PERIOD,
+                $this->request->getRemoteAddress(),
+            );
+        } catch (IRateLimitExceededException) {
+            return $this->tooManyRequests();
+        }
+        $rawOn = $this->request->getParam('on');
+        $on = $rawOn === null ? null : Input::flag($rawOn);
+        if ($rawOn !== null && $on === null) {
+            return new JSONResponse(['message' => $this->l10n->t('Invalid request.')], Http::STATUS_BAD_REQUEST);
+        }
+        $rx = $this->reactions ?? throw new \LogicException('ReactionService missing');
+        try {
+            $pressed = $rx->react($room, $token, $kind, $on);
+        } catch (QaLimitException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_TOO_MANY_REQUESTS);
+        } catch (\InvalidArgumentException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
+        } catch (RoomGoneException) {
+            return $this->roomNotFound();
+        }
+        return new JSONResponse(['ok' => true, 'pressed' => $pressed]);
+    }
+
+    /**
+     * Run a write of QaService, then answer with the list and its version.
+     * The version is read after the write and BEFORE the list, as in state():
+     * a write that lands in between changes the next version.
+     */
+    private function qaAnswer(callable $fn, Room $room, #[\SensitiveParameter] string $token): JSONResponse {
+        try {
+            $fn();
+            $version = $this->qa()->version($room);
+            $data = $this->qa()->publicList($room, $token);
+            $data['version'] = $version;
+            return new JSONResponse($data);
+        } catch (QaLimitException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_TOO_MANY_REQUESTS);
+        } catch (PollNotFoundException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_NOT_FOUND);
+        } catch (\InvalidArgumentException $e) {
+            return new JSONResponse(['message' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
+        } catch (RoomGoneException) {
+            return $this->roomNotFound();
+        }
+    }
+
+    /** Flood guard of the audience questions per address and room. */
+    private function allowQa(Room $room, string $what, int $limit): bool {
+        try {
+            $this->limiter->registerAnonRequest(
+                'pulse-qa-' . $what . '-' . $room->getId(),
+                $limit,
+                QaService::ADDR_PERIOD,
+                $this->request->getRemoteAddress(),
+            );
+        } catch (IRateLimitExceededException) {
+            return false;
+        }
+        return true;
+    }
+
+    private function qa(): QaService {
+        return $this->qa ?? throw new \LogicException('QaService missing');
+    }
+
     /**
      * Full state including the current change version (for the adaptive
      * client). In self-paced mode the version is the hash of the built state.
@@ -438,12 +687,49 @@ class PublicVoteController extends Controller {
         return $state;
     }
 
+    /**
+     * The room of a code, or null — also for an existing room that a blocked
+     * address may not probe any more (probeAllowed): the caller then answers
+     * as for an unknown code, so the 429 tells nothing.
+     */
     private function loadRoom(string $code): ?Room {
         try {
-            return $this->roomMapper->findByCode($code);
+            $room = $this->roomMapper->findByCode($code);
         } catch (DoesNotExistException) {
             return null;
         }
+        $ip = $this->request->getRemoteAddress();
+        if (!self::codeBlockedNow($this->throttler, $ip)) {
+            return $room;
+        }
+        $token = $this->voterCookie()['token'];
+        $known = $token !== null && $this->roomService->isPresent($room, $token);
+        return self::probeAllowed($this->limiter, $ip, $known) ? $room : null;
+    }
+
+    /**
+     * Is $ip blocked for unknown codes right now? Asked without recording an
+     * attempt or sleeping (unlike codeMissBlocked).
+     */
+    public static function codeBlockedNow(IThrottler $throttler, string $ip): bool {
+        return $throttler->getAttempts($ip, self::CODE_ACTION, 0.5) > IThrottler::MAX_ATTEMPTS;
+    }
+
+    /**
+     * A blocked address asks for an existing room: may it? Always for a phone
+     * already active in that room ($known); otherwise it counts towards
+     * BLOCKED_HIT_LIMIT. Shared with PublicController.
+     */
+    public static function probeAllowed(ILimiter $limiter, string $ip, bool $known): bool {
+        if ($known) {
+            return true;
+        }
+        try {
+            $limiter->registerAnonRequest('pulse-blocked-hit', self::BLOCKED_HIT_LIMIT, self::NEW_TOKEN_PERIOD, $ip);
+        } catch (IRateLimitExceededException) {
+            return false;
+        }
+        return true;
     }
 
     // ── Cross-site requests ────────────────────────────────────────────────

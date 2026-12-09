@@ -101,6 +101,43 @@ class PollVoteRaceTest extends TestCase {
         $this->service->recordVote($this->room(), 'tok', 'BB');
     }
 
+    // ── A reset while the vote is in flight (security audit 2026-12, L11) ──
+
+    public static function runs(): array {
+        return ['reset (startedAt back to 0)' => [0, false], 'question deleted' => [null, false], 'same run' => [500, true]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('runs')]
+    public function testAVoteWrittenDuringAResetTakesItselfBack(?int $startedAfter, bool $kept): void {
+        // The vote reads its question (startedAt 500), the reset changes the
+        // question and deletes its votes, then the vote lands: without the
+        // check it survived into the next run — a test vote in the real results.
+        $reads = 0;
+        $polls = $this->createMock(PollMapper::class);
+        $polls->method('find')->willReturnCallback(function () use (&$reads, $startedAfter): Poll {
+            if (++$reads > 1 && $startedAfter === null) {
+                throw new DoesNotExistException('deleted');
+            }
+            $poll = new Poll();
+            $poll->setId(7);
+            $poll->setType('choice');
+            $poll->setStatus('active');
+            $poll->setStartedAt($reads === 1 ? 500 : $startedAfter);
+            $poll->setOptions(json_encode([['id' => 'AA', 'label' => 'A'], ['id' => 'BB', 'label' => 'B']]));
+            return $poll;
+        });
+        (new ReflectionProperty(VoteService::class, 'pollMapper'))->setValue($this->service, $polls);
+        $this->votes->method('findByPollAndToken')->willThrowException(new DoesNotExistException('no vote'));
+        $this->votes->expects($this->once())->method('insert')->willReturnArgument(0);
+        $this->votes->expects($kept ? $this->never() : $this->once())->method('deleteByPollsAndToken')->with([7], 'tok');
+
+        if (!$kept) {
+            $this->expectException(\InvalidArgumentException::class);
+            $this->expectExceptionMessage('This question is closed.');
+        }
+        $this->service->recordVote($this->room(), 'tok', 'BB');
+    }
+
     private function room(): Room {
         $room = new Room();
         $room->setId(1);

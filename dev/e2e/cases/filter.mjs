@@ -3,7 +3,7 @@
 //
 // filter: the filter before the projector, with the fake AI provider (dev/e2e/fakeai: flags "badword", answers
 // "slowpoke" only after 15 s). The desk switches "AI help" on and the phone says so; a fine word reaches the
-// projector after the check, a flagged one stays off it until the desk taps "Show"; "Hide" on the desk takes a
+// projector after the check, a flagged one stays off it (on the desk covered until "View") until the desk taps "Show"; "Hide" on the desk takes a
 // word out of the projector's cloud; a check that takes too long lets its word through after about 10 s and the
 // desk says "AI check not available right now".
 
@@ -47,9 +47,13 @@ export async function filter(world) {
 	const shown = await cloud()
 	expectEqual(/badword/i.test(shown), false, 'the flagged word is not on the projector')
 
-	// The desk sees the flagged word and lets it through.
+	// The desk sees the flagged word – covered until "View" (F13) – and lets it through.
 	const row = (word) => desk.locator('.af-row').filter({ hasText: word })
-	await until(() => row('badword').getByText('AI flagged').isVisible(), 'the desk marks the flagged word')
+	const held = desk.locator('.af-row.is-held').first()
+	await until(() => held.getByText('Held back by the AI').isVisible(), 'the desk marks the flagged word, covered')
+	expectEqual(await row('badword').count(), 0, 'the flagged word is covered on the desk')
+	await held.getByRole('button', { name: 'View' }).click()
+	await until(() => row('badword').getByText('AI flagged').isVisible(), 'after "View" the desk shows the flagged word')
 	await row('badword').getByRole('button', { name: 'Show “badword” on the projector' }).click()
 	await until(async () => /badword/i.test(await cloud()), '"Show" brings the word to the projector')
 

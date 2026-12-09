@@ -18,6 +18,8 @@ use OCA\Pulse\Service\DeckService;
 use OCA\Pulse\Service\Limits;
 use OCA\Pulse\Service\PaceService;
 use OCA\Pulse\Service\PollImageService;
+use OCA\Pulse\Service\QaService;
+use OCA\Pulse\Service\ReactionService;
 use OCA\Pulse\Service\RoomService;
 use OCA\Pulse\Service\StateService;
 use OCA\Pulse\Service\VoteService;
@@ -29,6 +31,7 @@ use OCP\IAppConfig;
 use OCP\IL10N;
 use OCP\IRequest;
 use OCP\IURLGenerator;
+use OCP\IUserSession;
 use OCP\Security\Bruteforce\IThrottler;
 use OCP\Security\Bruteforce\MaxDelayReached;
 use OCP\Security\RateLimiting\ILimiter;
@@ -85,6 +88,8 @@ abstract class PublicControllerTestCase extends TestCase {
     protected array $limitConfig = [];
     /** The token already has a presence row in the room (heartbeat asks no one). */
     protected bool $presenceRow = false;
+    /** The visitor has a Nextcloud session. */
+    protected bool $loggedIn = false;
 
     /** @var list<array{0: string, 1: list<mixed>}> every recorded call */
     protected array $calls = [];
@@ -155,6 +160,8 @@ abstract class PublicControllerTestCase extends TestCase {
             $this->urlGenerator(),
             $this->appConfig(),
             $this->limits(),
+            $this->qaService(),
+            $this->reactionService(),
         );
     }
 
@@ -163,7 +170,9 @@ abstract class PublicControllerTestCase extends TestCase {
         $initial->method('provideInitialState')->willReturnCallback(function (string $key, mixed $value): void {
             $this->calls[] = ['initialState', [$key, $value]];
         });
-        return new PublicController($this->request(), $this->roomMapper(), $initial, $this->throttler());
+        $session = $this->createMock(IUserSession::class);
+        $session->method('isLoggedIn')->willReturnCallback(fn (): bool => $this->loggedIn);
+        return new PublicController($this->request(), $this->roomMapper(), $initial, $this->throttler(), $session, $this->limiter());
     }
 
     // ── Recorded calls ─────────────────────────────────────────────────────
@@ -247,6 +256,7 @@ abstract class PublicControllerTestCase extends TestCase {
 
     private function roomService(): RoomService {
         $rooms = $this->createMock(RoomService::class);
+        $rooms->method('isPresent')->willReturnCallback(fn (): bool => $this->presenceRow);
         $rooms->method('heartbeat')->willReturnCallback(function (Room $r, string $token, ?\Closure $mayAdd = null): void {
             $this->calls[] = ['heartbeat', [$token]];
             // Like PresenceMapper::touch: asked only for a token without a row.
@@ -296,6 +306,32 @@ abstract class PublicControllerTestCase extends TestCase {
         $deck = $this->createMock(DeckService::class);
         $deck->method('requirePollInRoom')->willReturnCallback(fn (): Poll => new Poll());
         return $deck;
+    }
+
+    private function qaService(): QaService {
+        $qa = $this->createMock(QaService::class);
+        $qa->method('version')->willReturn('qv');
+        $qa->method('ask')->willReturnCallback(function (Room $r, string $token, string $text, string $name): void {
+            $this->calls[] = ['ask', [$token, $text, $name]];
+        });
+        $qa->method('vote')->willReturnCallback(function (Room $r, string $token, int $id, bool $up): void {
+            $this->calls[] = ['qaVote', [$token, $id, $up]];
+        });
+        $qa->method('publicList')->willReturn(['available' => true, 'items' => [], 'mineLeft' => 10]);
+        return $qa;
+    }
+
+    private function reactionService(): ReactionService {
+        $rx = $this->createMock(ReactionService::class);
+        $rx->method('react')->willReturnCallback(function (Room $r, string $token, string $kind, ?bool $on = null): array {
+            $this->calls[] = ['react', $on === null ? [$token, $kind] : [$token, $kind, $on]];
+            return [$kind];
+        });
+        $rx->method('mine')->willReturnCallback(function (Room $r, string $token): array {
+            $this->calls[] = ['myReactions', [$token]];
+            return ['like'];
+        });
+        return $rx;
     }
 
     private function paceService(): PaceService {
@@ -348,6 +384,9 @@ abstract class PublicControllerTestCase extends TestCase {
                 $this->attempts++;
             }
         });
+        $throttler->method('getAttempts')->willReturnCallback(
+            fn (string $ip, string $action = '', float $hours = 12): int => $this->attempts ?? ($this->blocked ? 11 : 0)
+        );
         $throttler->method('sleepDelayOrThrowOnMax')->willReturnCallback(function (string $ip, string $action = ''): int {
             $this->calls[] = ['sleepDelayOrThrowOnMax', [$ip, $action]];
             if ($this->attempts !== null ? $this->attempts > 10 : $this->blocked) {

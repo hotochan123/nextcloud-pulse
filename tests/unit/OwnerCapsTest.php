@@ -277,6 +277,23 @@ class OwnerCapsTest extends TestCase {
         }
     }
 
+    public function testAColleaguesCopyLeavesTheOwnersRejectedAnswersBehind(): void {
+        // `rejected` holds free-text answers of the owner's participants that the
+        // owner marked wrong: they stay with whoever ran that round. The accepted
+        // answers are the solution and go along; the owner's own copy keeps both.
+        $text = $this->sourcePoll(1);
+        $text->setType('text');
+        $text->setAnswerKey(json_encode(['accepted' => ['Paris'], 'rejected' => ['Lyon'], 'mod' => ['hidden' => ['x']]]));
+
+        $this->rooms(source: [$text])->duplicateRoom($this->room(), 'bob', true);
+        $this->assertSame(['accepted' => ['Paris'], 'rejected' => []], json_decode((string)$this->insertedPolls[0]->getAnswerKey(), true));
+        $this->assertSame('bob', $this->insertedRooms[0]->getOwnerUid());
+
+        $this->insertedPolls = [];
+        $this->rooms(source: [$text])->duplicateRoom($this->room(), 'alice');
+        $this->assertSame(['accepted' => ['Paris'], 'rejected' => ['Lyon']], json_decode((string)$this->insertedPolls[0]->getAnswerKey(), true));
+    }
+
     public function testCopyOfAnOversizedDeckWritesNothing(): void {
         // The cap was lowered after the room was built.
         $this->config[Limits::POLLS_PER_ROOM] = 2;

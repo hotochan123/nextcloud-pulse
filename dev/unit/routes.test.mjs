@@ -31,7 +31,8 @@
 // reads window._oc_webroot, window.OC.config.modRewriteWorking and, without
 // a webroot, window.location at call time; the test sets those globals.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -59,6 +60,7 @@ const { serverMessage } = await import('../../src/toast.js')
 const {
 	MOD_TIMEOUT, PHONE_TIMEOUT, aiApi, aiNoticeApi, adminAiApi, roomsApi, roomApi, publicApi, pollImage,
 	participantPage, joinPage, screenPage, roomPage, home, addinManifest, openProjector,
+	shareesApi, sharedListApi, sharedApi, sharedPollImage, knorkeApi, knorkeBoard, importApi,
 } = routes
 
 let passed = 0
@@ -109,7 +111,12 @@ const GOLDEN = () => [
 	['Moderator practice', 'POST', roomApi(CODE, '/practice'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/practice'],
 	['Moderator counts (self-paced)', 'GET', roomApi(CODE, '/progress'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/progress'],
 	['Moderator leaderboard', 'GET', roomApi(CODE, '/leaderboard'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/leaderboard'],
+	['QaDesk list', 'GET', roomApi(CODE, '/questions'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/questions'],
+	['QaDesk action', 'POST', roomApi(CODE, '/questions/' + 42), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/questions/42'],
+	['ReactionsDesk counts', 'GET', roomApi(CODE, '/reactions'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/reactions'],
+	['Moderator reactions switch', 'POST', roomApi(CODE, '/reactions'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/reactions'],
 	['Moderator summary', 'GET', roomApi(CODE, '/summary'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/summary'],
+	['Moderator summary overview', 'GET', roomApi(CODE, '/summary/overview'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/summary/overview'],
 	['Moderator pace', 'POST', roomApi(CODE, '/pace'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/pace'],
 	['Moderator add question', 'POST', roomApi(CODE, '/polls'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/polls'],
 	['Moderator save question', 'PUT', roomApi(CODE, '/polls/' + 42), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/polls/42'],
@@ -138,6 +145,23 @@ const GOLDEN = () => [
 	['Moderator history entry', 'GET', roomPage(CODE), '/index.php/apps/pulse/room/Ab3dE9'],
 	['Moderator goHome', 'GET', home(), '/index.php/apps/pulse/'],
 	['Moderator downloadAddin', 'GET', addinManifest(), '/index.php/apps/pulse/addin/manifest.xml'],
+	// Sharing a deck: the owner's dialog (ShareDialog.vue) and the colleague's deck (Moderator.vue, by room id)
+	['Moderator fetchSharedRooms', 'GET', sharedListApi(), '/index.php/apps/pulse/api/1.0/shared'],
+	['ShareDialog search', 'GET', shareesApi(), '/index.php/apps/pulse/api/1.0/sharees'],
+	['ShareDialog load', 'GET', roomApi(CODE, '/shares'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/shares'],
+	['ShareDialog add', 'POST', roomApi(CODE, '/shares'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/shares'],
+	['ShareDialog right', 'PUT', roomApi(CODE, '/shares/' + 42), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/shares/42'],
+	['ShareDialog remove', 'DELETE', roomApi(CODE, '/shares/' + 42), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/shares/42'],
+	['Moderator openShared', 'GET', sharedApi(42), '/index.php/apps/pulse/api/1.0/shared/42'],
+	['Moderator runShared', 'POST', sharedApi(42, '/copy'), '/index.php/apps/pulse/api/1.0/shared/42/copy'],
+	['Moderator shared add question', 'POST', sharedApi(42, '/polls'), '/index.php/apps/pulse/api/1.0/shared/42/polls'],
+	['Moderator shared save question', 'PUT', sharedApi(42, '/polls/' + 42), '/index.php/apps/pulse/api/1.0/shared/42/polls/42'],
+	['Moderator shared delete question', 'DELETE', sharedApi(42, '/polls/' + 42), '/index.php/apps/pulse/api/1.0/shared/42/polls/42'],
+	['DeckImportDialog shared import', 'POST', sharedApi(42, '/import'), '/index.php/apps/pulse/api/1.0/shared/42/import'],
+	['Moderator shared deck order', 'POST', sharedApi(42, '/deck/order'), '/index.php/apps/pulse/api/1.0/shared/42/deck/order'],
+	['Moderator shared upload image', 'POST', sharedApi(42, '/polls/' + 42 + '/image'), '/index.php/apps/pulse/api/1.0/shared/42/polls/42/image'],
+	['Moderator shared remove image', 'DELETE', sharedApi(42, '/polls/' + 42 + '/image'), '/index.php/apps/pulse/api/1.0/shared/42/polls/42/image'],
+	['Moderator shared modImageUrl', 'GET', sharedPollImage(42, 42, IMAGE), '/index.php/apps/pulse/api/1.0/shared/42/polls/42/image?v=7f3c9a1b.png'],
 	// util/csv.js (Moderator export button, PaceRun downloads)
 	['csvUrl results per question', 'GET', csvUrl(CODE), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/export?requesttoken=tok%2Fen%2B%3D'],
 	['csvUrl players', 'GET', csvUrl(CODE, 'players'), '/index.php/apps/pulse/api/1.0/rooms/Ab3dE9/export?view=players&requesttoken=tok%2Fen%2B%3D'],
@@ -151,6 +175,11 @@ const GOLDEN = () => [
 	// Participant.vue, mixins/pace-phone.js, Screen.vue
 	['Participant joinPagePath', 'GET', joinPage(), '/index.php/apps/pulse/join'],
 	['Participant/Screen state', 'GET', publicApi(CODE, '/state'), '/index.php/apps/pulse/s/Ab3dE9/state'],
+	['QaPhone list', 'GET', publicApi(CODE, '/questions'), '/index.php/apps/pulse/s/Ab3dE9/questions'],
+	['QaPhone ask', 'POST', publicApi(CODE, '/questions'), '/index.php/apps/pulse/s/Ab3dE9/questions'],
+	['QaPhone vote', 'POST', publicApi(CODE, '/questions/' + 42 + '/vote'), '/index.php/apps/pulse/s/Ab3dE9/questions/42/vote'],
+	['ReactionBar mine', 'GET', publicApi(CODE, '/react'), '/index.php/apps/pulse/s/Ab3dE9/react'],
+	['ReactionBar react', 'POST', publicApi(CODE, '/react'), '/index.php/apps/pulse/s/Ab3dE9/react'],
 	['Participant summary', 'GET', publicApi(CODE, '/summary'), '/index.php/apps/pulse/s/Ab3dE9/summary'],
 	['Participant vote', 'POST', publicApi(CODE, '/vote'), '/index.php/apps/pulse/s/Ab3dE9/vote'],
 	['Participant join', 'POST', publicApi(CODE, '/join'), '/index.php/apps/pulse/s/Ab3dE9/join'],
@@ -189,18 +218,33 @@ const ROUTES = (() => {
 
 // Controllers of routes.php: the JSON APIs (what axios may call), and what
 // the public bundle (no account) may reach.
-const API = new Set(['roomApi', 'aiDraft', 'aiSummary', 'publicVote', 'admin'])
+const API = new Set(['roomApi', 'shareApi', 'deckFile', 'aiDraft', 'aiSummary', 'publicVote', 'admin', 'knorkeApi'])
 const PUBLIC = new Set(['public', 'publicVote'])
+
+// Knorke's routes the desk's "To Knorke board" uses (Knorke's appinfo/routes.php,
+// protocol 2): the board list, a new board, a snapshot, /sync and the board page.
+const KNORKE_ROUTES = [
+	['boardApi#index', '/api/v1/boards', 'GET'],
+	['boardApi#create', '/api/v1/boards', 'POST'],
+	['sync#snapshot', '/api/v1/boards/{id}/snapshot', 'GET'],
+	['sync#sync', '/api/v1/boards/{id}/sync', 'POST'],
+	['page#board', '/b/{id}', 'GET'],
+].map(([name, url, verb]) => ({
+	name, url, verb,
+	controller: name.startsWith('page#') ? 'knorkePage' : 'knorkeApi',
+	re: new RegExp('^/apps/knorke' + url.replace('{id}', '(?:\\d{1,18})') + '$'),
+}))
 
 function routeOf(url, prefix, verb) {
 	const path = url.slice(prefix.length).split('?')[0]
-	return ROUTES.find((r) => r.verb === verb && r.re.test(path))
+	const table = path.startsWith('/apps/knorke/') ? KNORKE_ROUTES : ROUTES
+	return table.find((r) => r.verb === verb && r.re.test(path))
 }
 
-test('routes.php: all 58 url entries parsed, each with a verb and a controller', () => {
-	assert.equal(ROUTES.length, 58)
+test('routes.php: all 93 url entries parsed, each with a verb and a controller', () => {
+	assert.equal(ROUTES.length, 93)
 	for (const r of ROUTES) assert.match(r.verb, /^(GET|POST|PUT|DELETE)$/, r.url)
-	assert.deepEqual([...new Set(ROUTES.map((r) => r.controller))].sort(), ['addin', 'admin', 'aiDraft', 'aiSummary', 'page', 'public', 'publicVote', 'roomApi'])
+	assert.deepEqual([...new Set(ROUTES.map((r) => r.controller))].sort(), ['addin', 'admin', 'aiDraft', 'aiSummary', 'deckFile', 'page', 'public', 'publicVote', 'roomApi', 'shareApi'])
 	// the parser picked up the requirements: a 6-character code only
 	const show = ROUTES.find((r) => r.url === '/s/{code}')
 	assert.ok(show.re.test('/apps/pulse/s/Ab3dE9'))
@@ -247,6 +291,39 @@ for (const scenario of [
 	})
 }
 setup({ webroot: '', rewrite: false })
+
+test('Knorke URLs: Knorke\'s API and board page, each with a route of Knorke', () => {
+	const rows = [
+		['GET', knorkeApi('/api/v1/boards'), '/index.php/apps/knorke/api/v1/boards'],
+		['POST', knorkeApi('/api/v1/boards'), '/index.php/apps/knorke/api/v1/boards'],
+		['GET', knorkeApi('/api/v1/boards/' + 42 + '/snapshot'), '/index.php/apps/knorke/api/v1/boards/42/snapshot'],
+		['POST', knorkeApi('/api/v1/boards/' + 42 + '/sync'), '/index.php/apps/knorke/api/v1/boards/42/sync'],
+		['GET', knorkeBoard(42), '/index.php/apps/knorke/b/42'],
+	]
+	for (const [verb, actual, want] of rows) {
+		assert.equal(actual, want)
+		assert.ok(routeOf(actual, '/index.php', verb), verb + ' ' + actual)
+	}
+	assert.ok(!routeOf(knorkeApi('/api/v1/boards/42/history'), '/index.php', 'GET'), 'only the pinned routes')
+})
+
+// The pinned list against Knorke's own routes.php, when a Knorke checkout sits
+// next to Pulse's main checkout (the factory layout; elsewhere skipped).
+test('Knorke URLs: the pinned routes exist in Knorke\'s routes.php (if a checkout is next to Pulse)', () => {
+	let common = ''
+	try {
+		common = execFileSync('git', ['-C', APP, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+	} catch (e) {
+		return
+	}
+	const file = join(dirname(dirname(common)), 'knorke', 'appinfo', 'routes.php')
+	if (!existsSync(file)) return
+	const php = readFileSync(file, 'utf8')
+	for (const r of KNORKE_ROUTES) {
+		const line = `['name' => '${r.name}', 'url' => '${r.url}', 'verb' => '${r.verb}'`
+		assert.ok(php.includes(line), 'Knorke route missing: ' + line)
+	}
+})
 
 test('csvUrl: reads the request token at call time, never keeps it', () => {
 	globalThis._nc_auth_requestToken = 'first'
@@ -367,7 +444,7 @@ function literal(expr) {
 const OPERANDS = {
 	'src/Moderator.vue': {
 		verb: ['lock', 'unlock'], // setLock(): const verb = lock ? 'lock' : 'unlock'
-		endpoint: ['/summary', '/leaderboard'], // loadPhase(endpoint, …) from openSummary/openLeaderboard
+		endpoint: ['/leaderboard'], // loadPhase(endpoint, …) from openLeaderboard (openSummary fetches its three parts itself)
 	},
 }
 
@@ -412,6 +489,16 @@ const BUILDERS = {
 	addinManifest: { paths: () => [addinManifest()] },
 	csvUrl: { code: true, paths: () => [csvUrl(CODE)] },
 	downloadCsv: { code: true, paths: () => [csvUrl(CODE)] }, // location.assign(csvUrl(code, view))
+	shareesApi: { paths: () => [shareesApi()] },
+	sharedListApi: { paths: () => [sharedListApi()] },
+	// first argument the room id (checked like a code: no literal, no +)
+	sharedApi: { code: true, paths: (a, ops) => pathValues(a[1], ops).map((s) => sharedApi(42, s)) },
+	sharedPollImage: { code: true, paths: () => [sharedPollImage(42, 42, IMAGE)] },
+	// Knorke (another app): the path below /apps/knorke, the board id an operand
+	knorkeApi: { suffix: true, paths: (a, ops) => pathValues(a[0], ops).map((s) => knorkeApi(s)) },
+	knorkeBoard: { code: true, paths: () => [knorkeBoard(42)] },
+	// deck file import: '' (as a new room) or '/preview'
+	importApi: { suffix: true, paths: (a, ops) => pathValues(a[0], ops).map((s) => importApi(s)) },
 }
 const CALL = new RegExp('(?<![\\w$.])(' + Object.keys(BUILDERS).map((b) => b.replace('.', '\\.')).join('|') + ')\\(', 'g')
 
@@ -459,7 +546,7 @@ for (const { rel, text } of SRC) {
 		const { args, end } = callArgs(text, m.index + m[0].length - 1)
 		const site = { rel, at: m.index, end, builder: m[1], args, method: enclosingMethod(text, m.index) }
 		site.where = `${rel}:${lineOf(text, m.index)} ${m[1]}(${args.join(', ')})`
-		if ((m[1] === 'roomApi' || m[1] === 'publicApi') && args[1] === 'suffix') wrappers.push(site)
+		if ((m[1] === 'roomApi' || m[1] === 'publicApi' || m[1] === 'sharedApi') && args[1] === 'suffix') wrappers.push(site)
 		else sites.push(site)
 	}
 }
@@ -518,6 +605,7 @@ test('call sites: the scan finds every builder of routes.js in use', () => {
 test('call sites: api()/base() are the wrappers of roomApi()/publicApi() and pass the suffix through', () => {
 	assert.deepEqual(wrappers.map((w) => `${w.rel} ${w.method}() -> ${w.builder}`).sort(), [
 		'src/Moderator.vue api() -> roomApi',
+		'src/Moderator.vue api() -> sharedApi',
 		'src/Participant.vue base() -> publicApi',
 		'src/Screen.vue base() -> publicApi',
 	])
@@ -540,6 +628,26 @@ test('call sites: every path with its verb resolves in routes.php (requests: an 
 		for (const r of s.routes) {
 			if (!r.route) wrong.push(`${s.where}: no ${r.verb} route for ${r.path}`)
 			else if (s.requests.length && !API.has(r.route.controller)) wrong.push(`${s.where}: axios ${r.verb} to the page ${r.route.url}`)
+		}
+	}
+	assert.deepEqual(wrong, [])
+})
+
+test('call sites: in a colleague\'s deck, every this.api() call of the deck view has its /shared/{id} route', () => {
+	// api() sends a colleague's deck to sharedApi(id, suffix): the deck view's
+	// calls must resolve there too, with the same verb. Calls of views a
+	// colleague never reaches (presenting, results, settings) are not checked.
+	const DECK = new Set(['saveQuestion', 'onReorder', 'deleteQuestion', 'syncImage', 'refreshRoom'])
+	const deckSites = resolved.filter((s) => s.builder === 'this.api' && DECK.has(s.method))
+	assert.deepEqual([...new Set(deckSites.map((s) => s.method))].sort(), [...DECK].sort())
+	const wrong = []
+	for (const s of deckSites) {
+		const verbs = s.requests.length ? [...new Set(s.requests.map((r) => r.verb.toUpperCase()))] : ['GET']
+		for (const suffix of pathValues(s.args[1], OPERANDS[s.rel] || {})) {
+			for (const verb of verbs) {
+				const route = routeOf(sharedApi(42, suffix), '/index.php', verb)
+				if (!route || route.controller !== 'shareApi') wrong.push(`${s.where}: no ${verb} /shared/{id}${suffix}`)
+			}
 		}
 	}
 	assert.deepEqual(wrong, [])

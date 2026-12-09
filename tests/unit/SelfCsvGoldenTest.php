@@ -76,17 +76,17 @@ class SelfCsvGoldenTest extends PaceStateTestCase {
 
     public function testAnswers(): void {
         $expected = <<<'CSV'
-            Name;No.;Question;Type;Answer;Result;Points;"Time (s)";"Answered at"
-            '=Eve;1;"Hauptstadt von Frankreich?";"Multiple choice";Paris;—;;7;T1799999999
-            Anna;1;"Hauptstadt von Frankreich?";"Multiple choice";Paris;Correct;900;4;T1799999910
-            Ben;1;"Hauptstadt von Frankreich?";"Multiple choice";Berlin;Wrong;0;5;T1799999915
-            Anna;2;"Planeten nach Größe";Ranking;"Jupiter > Saturn > Neptun";Correct;1000;;T1799999920
-            Anna;3;"Größter Planet?";"Free text";jupiter;Correct;800;8;T1799999930
-            Ben;3;"Größter Planet?";"Free text";Saturn;Pending;0;9;T1799999980
-            Anna;4;"Pluto is a planet.";True/False;False;Correct;950;2;T1799999940
-            Anna;5;"Gas giants?";"Multiple answers";"Jupiter, Mars";Wrong;0;6;T1799999950
-            Anna;6;"Year of the moon landing?";"Number guess";1,969.5;Wrong;0;3;T1799999960
-            Anna;7;"Planet and colour";Matching;"Mars → red; Neptune → blue";Correct;700;12;T1799999970
+            Name;No.;Question;Type;Answer;Result;Credit;Points;"Time (s)";"Answered at"
+            '=Eve;1;"Hauptstadt von Frankreich?";"Multiple choice";Paris;—;;;7;T1799999999
+            Anna;1;"Hauptstadt von Frankreich?";"Multiple choice";Paris;Correct;100%;900;4;T1799999910
+            Ben;1;"Hauptstadt von Frankreich?";"Multiple choice";Berlin;Wrong;0%;0;5;T1799999915
+            Anna;2;"Planeten nach Größe";Ranking;"Jupiter > Saturn > Neptun";Correct;100%;1000;;T1799999920
+            Anna;3;"Größter Planet?";"Free text";jupiter;Correct;100%;800;8;T1799999930
+            Ben;3;"Größter Planet?";"Free text";Saturn;Pending;;0;9;T1799999980
+            Anna;4;"Pluto is a planet.";True/False;False;Correct;100%;950;2;T1799999940
+            Anna;5;"Gas giants?";"Multiple answers";"Jupiter, Mars";Wrong;0%;0;6;T1799999950
+            Anna;6;"Year of the moon landing?";"Number guess";1,969.5;Wrong;0%;0;3;T1799999960
+            Anna;7;"Planet and colour";Matching;"Mars → red; Neptune → blue";Correct;100%;700;12;T1799999970
             CSV;
         $this->assertSame("\xEF\xBB\xBF" . $expected . "\n", $this->service->exportCsv($this->room, 'answers'));
     }

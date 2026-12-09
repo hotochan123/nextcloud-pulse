@@ -57,12 +57,5 @@ export function pickedQuestions(questions, picked) {
 	return questions.filter((q, i) => picked[i])
 }
 
-/**
- * The file name of a picked path (shown in the dialog).
- * @param {string} path path in the account's Files
- * @return {string} last segment
- */
-export function baseName(path) {
-	const parts = String(path || '').split('/').filter(Boolean)
-	return parts.length ? parts[parts.length - 1] : ''
-}
+// The file name of a picked path (shown in the dialog): the same helper as the deck import.
+export { baseName } from './deck-file.js'

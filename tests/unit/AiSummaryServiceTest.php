@@ -123,6 +123,11 @@ class AiSummaryServiceTest extends TestCase {
         $this->assertStringContainsString('- apple (×2)', $prompt);
         $this->assertStringContainsString('<<<BEGIN RESULTS>>>', $prompt);
         $this->assertStringContainsString('same language as the questions', $prompt);
+        $this->assertStringContainsString("Question 2: What did you like?\nPeople who answered: 4\n", $prompt, 'the total of each question goes out');
+        $this->assertStringContainsString("Question 3: One word\nPeople who answered: 3\n", $prompt);
+        $this->assertStringContainsString('Use only numbers that appear exactly like that in the material', $prompt);
+        $this->assertStringContainsString('Never add up, subtract or combine counts', $prompt);
+        $this->assertStringContainsString('Do not use straight double quotes', $prompt);
         foreach (['rude thing', 'secretword', 'Nicky', 'tok-', 'Secret room', 'ABCDEF', 'Pick one', 'Paris'] as $never) {
             $this->assertStringNotContainsStringIgnoringCase($never, $prompt, $never . ' must not go to the AI');
         }
@@ -176,6 +181,98 @@ class AiSummaryServiceTest extends TestCase {
         }
     }
 
+    /** Task 10 on try (Mistral-Small-4): JSON glued to its code fence; every number is in the material. */
+    public function testParseKeepsMistralsAnswerFromTry(): void {
+        $out = <<<'OUT'
+            ```json{"questions":[{"n":2,"points":["Die meisten Teilnehmer beschrieben die letzte Woche mit positiv konnotierten Adjektiven wie 'intuitiv', 'flott' oder 'leicht' (jeweils ×8 oder ×11).","Es gab eine fast gleichmäßige Verteilung zwischen 'verwirrend' und 'unruhig' mit jeweils ×10 bzw. ×7 Antworten, was auf Unsicherheit, Stress oder komplexe Situationen hinweist.","Einige Teilnehmer wählten neutrale oder ausbalancierte Begriffe wie 'ausgefeilt', 'vertraut' oder 'aufgeräumter' (jeweils ×6).","Kritischere Stimmen beschrieben die Woche als 'dicht', 'gedrängt' (×4) oder 'überladen' (×5), was auf Überforderung oder fehlenden Überblick hindeutet.","Ein kleinerer Teil der Antworten fiel auf 'flach', 'ruhig' oder 'schneller' (jeweils ×3–×7), was auf monotone oder unproduktive Phasen hindeutet."]}]}
+            ```
+            OUT;
+
+        $points = AiSummaryService::parse($out, [2], AiSummaryService::allowedNumbers($this->weekBlocks()));
+
+        $this->assertCount(5, $points[2]);
+        $this->assertStringStartsWith('Die meisten Teilnehmer', $points[2][0]);
+    }
+
+    /** Task 9 on try (Mistral-Small-4): sums that are no count (×14, ×13) and an answer cut off after its last point. */
+    public function testParseRescuesTheBrokenAnswerFromTryAndDropsMadeUpNumbers(): void {
+        $out = <<<'OUT'
+            {"questions":[{"n":2,"points":["Die Stimmung war \"intuitiv\" oder \"klar\" für jeweils einen Teil der Teilnehmer (×14)","\"vertraut\" oder \"flott\" spiegeln die Komplexität und Routine wider (×6)","Verwirrung und Unordnung spielen eine große Rolle in den Beschreibungen (×10)","Mehrfachantworten betonen die Dominanz oder Dichte von bestimmten Themen (×7)","Einige Teilnehmer fanden die Woche \"leicht\" oder \"flach\" (×6)","Ein kleiner Teil der Beschreibungen ließ alternative, spezifischere Perspektiven erkennen („aufgeräumter“„markant“„ausgefeilt“ ×13)]}}
+            OUT;
+
+        $this->assertNotSame([], AiSummaryService::parse($out, [2]), 'the broken answer is read at all');
+        $points = AiSummaryService::parse($out, [2], AiSummaryService::allowedNumbers($this->weekBlocks()));
+
+        $this->assertSame([2 => [
+            '"vertraut" oder "flott" spiegeln die Komplexität und Routine wider (×6)',
+            'Verwirrung und Unordnung spielen eine große Rolle in den Beschreibungen (×10)',
+            'Mehrfachantworten betonen die Dominanz oder Dichte von bestimmten Themen (×7)',
+            'Einige Teilnehmer fanden die Woche "leicht" oder "flach" (×6)',
+        ]], $points);
+    }
+
+    /** Qwen3.5 on try's prompt: blank lines first and straight quotes closing „…" inside the points. */
+    public function testParseReadsQwensUnescapedQuotes(): void {
+        $out = "\n\n" . <<<'OUT'
+            {"questions":[{"n":2,"points":["Gespalte Wahrnehmung: „intuitiv" (×11) und „verwirrend" (×10) liegen gleichauf.","Gemischte Stimmung zwischen Ordnung („aufgeräumter") und Unruhe („unruhig", „überladen").","Breite Streuung der Begriffe zeigt sehr individuelle Erfahrungen der Teilnehmer.","Unterschiedliche Tempowahrnehmung von „flott" und „dicht" bis hin zu „flach"."]}]}
+            OUT;
+
+        $points = AiSummaryService::parse($out, [2], AiSummaryService::allowedNumbers($this->weekBlocks()));
+
+        $this->assertSame([2 => [
+            'Gespalte Wahrnehmung: „intuitiv" (×11) und „verwirrend" (×10) liegen gleichauf.',
+            'Gemischte Stimmung zwischen Ordnung („aufgeräumter") und Unruhe („unruhig", „überladen").',
+            'Breite Streuung der Begriffe zeigt sehr individuelle Erfahrungen der Teilnehmer.',
+            'Unterschiedliche Tempowahrnehmung von „flott" und „dicht" bis hin zu „flach".',
+        ]], $points);
+    }
+
+    public function testAPointWithANumberThatWasNotSentIsDropped(): void {
+        $blocks = [
+            1 => ['question' => 'Best of 2026?', 'total' => 12, 'answers' => [['Top 10 list', 5], ['Pizza', 3]]],
+            2 => ['question' => 'Other', 'total' => 4, 'answers' => [['999 votes please', 1]]],
+        ];
+        $out = json_encode(['questions' => [
+            ['n' => 1, 'points' => ['50 % mochten Pizza', 'Pizza und Top 10 zusammen ×8', 'Top 10 list ×5', 'Rückblick auf 2026', '12 Leute haben geantwortet', 'Zu Frage 1: Pizza ×3', 'Dritte Antwort 3,5 mal', 'A', 'B', 'C']],
+            ['n' => 2, 'points' => ['Mit 12 Stimmen', '999 genannt']],
+        ]]);
+
+        $points = AiSummaryService::parse((string)$out, [1, 2], AiSummaryService::allowedNumbers($blocks));
+
+        $this->assertSame(['Top 10 list ×5', 'Rückblick auf 2026', '12 Leute haben geantwortet', 'Zu Frage 1: Pizza ×3', 'A'], $points[1], 'five kept after the filter');
+        $this->assertSame(['999 genannt'], $points[2], 'another question\'s numbers do not count, its own answer text does');
+    }
+
+    public function testRescueTakesNoTextOutsideThePointsAndNoQuestionThatWasNotSent(): void {
+        $out = 'Here you go: {"questions":[{"n":7,"points":["not sent"]},{"n":2,"note":"no points here", "points": ["kept", "also "quoted" kept"]}, {"n":2,"points":["second copy"]},{"n":3,"points":"x", "points2":["y"]}, {"n":4,"points":["cut off';
+
+        $points = AiSummaryService::parse($out, [2, 3, 4]);
+
+        $this->assertSame([2 => ['kept', 'also "quoted" kept']], $points);
+    }
+
+    public function testRescueNeverGivesAQuestionThePointsOfTheNext(): void {
+        // broken JSON (a straight quote) with "points" written before "n"
+        $out = '{"questions":[{"points":["Erster "Punkt" zu 1"],"n":1},{"points":["Punkt zu 2"],"n":2}]}';
+
+        $this->assertSame([], AiSummaryService::parse($out, [1, 2]), 'no point moves to another question');
+    }
+
+    public function testHugeOrHostileOutputIsReadQuickly(): void {
+        $outs = [
+            str_repeat('{"n":1,"points":["' . str_repeat('"', 50) . ' ', 20000),
+            '{"questions":[{"n":1,"points":["' . str_repeat('a" ', 1000000),
+            str_repeat(' "n": 1 ', 200000),
+            '{"questions":[{"n":1,"points":["' . str_repeat('x', 5000000) . '"]}',
+        ];
+        foreach ($outs as $i => $out) {
+            $t = microtime(true);
+            $points = AiSummaryService::parse($out, [1], [1 => ['1']]);
+            $this->assertLessThan(5.0, microtime(true) - $t, 'output ' . $i);
+            $this->assertLessThanOrEqual(5, count($points[1] ?? []));
+        }
+    }
+
     // ── The Markdown ───────────────────────────────────────────────────────
 
     public function testNumbersComeFromPulseAndThePointsFromTheAi(): void {
@@ -187,14 +284,14 @@ class AiSummaryServiceTest extends TestCase {
             ['rank' => 4, 'nickname' => 'Dee', 'score' => 1],
         ];
         $this->stored[71] = $this->task(71, Task::STATUS_SUCCESSFUL,
-            '{"questions":[{"n":2,"points":["Most liked the pizza","100% loved it"]},{"n":3,"points":["Fruit wins"]}]}');
+            '{"questions":[{"n":2,"points":["Most liked the pizza","2 people loved it"]},{"n":3,"points":["Fruit wins"]}]}');
 
         $md = $this->service()->status($this->room, 'alice', 71)['text'];
 
         $this->assertStringStartsWith("# Secret room – Summary 2026-11-05\n", $md);
         $this->assertStringContainsString("## 1. Pick one (Multiple choice)\n\n- Paris: 3 (75%)\n- Rome: 1 (25%)\n", $md);
         $this->assertStringContainsString("## 2. What did you like? (Free text)\n\n- 4 answers\n- The pizza: 2 (50%)\n- Music: 1 (25%)\n", $md);
-        $this->assertStringContainsString("**Key points (AI)**\n\n- Most liked the pizza\n- 100% loved it\n", $md);
+        $this->assertStringContainsString("**Key points (AI)**\n\n- Most liked the pizza\n- 2 people loved it\n", $md);
         $this->assertStringContainsString("- 3 answers\n- apple: 2", $md);
         $this->assertStringContainsString("- Fruit wins\n", $md);
         $this->assertStringContainsString("## Leaderboard\n\n1. Nicky – 1200 points\n2. Bo – 800 points\n2. Cy – 800 points\n", $md);
@@ -236,11 +333,39 @@ class AiSummaryServiceTest extends TestCase {
 
         $this->assertStringContainsString('# \*Quiz\* – Summary', $md);
         $this->assertStringContainsString('Links? \<script\>', $md);
-        $this->assertStringContainsString('- !\[x\](http://evil/a.png): 1', $md);
+        $this->assertStringContainsString('- !\[x\](http\://evil/a.png): 1', $md);
         $this->assertStringContainsString('- \[click\](javascript:alert(1)) # Head: 1', $md);
         $this->assertStringContainsString('1. \<b\>x\</b\> – 1 point', $md);
         $this->assertStringContainsString('- see \<img src=x onerror=alert(1)\> and \`code\`', $md);
         $this->assertDoesNotMatchRegularExpression('/(?<!\\\\)[<\[`]/', $md, 'no unescaped HTML, link or code');
+    }
+
+    public function testBareAddressesStayPlainText(): void {
+        // GFM links bare URLs, www. and e-mail addresses on its own: a phishing
+        // link in the saved summary (security audit 2026-12, I6).
+        $this->assertSame(
+            'https\://evil.example/login, www\.evil.example, WWW\.x.y, help\@evil.example',
+            AiSummaryService::escape('https://evil.example/login, www.evil.example, WWW.x.y, help@evil.example'),
+        );
+        $this->assertSame('awww.x stays', AiSummaryService::escape('awww.x stays'), 'only a whole "www."');
+    }
+
+    public function testACompassShowsItsQuartersNotOnePointPerPerson(): void {
+        $this->room->setMode('poll');
+        $poll = $this->addPoll('scale', 'Where do you stand?');
+        $poll->setOptions((string)json_encode(['mode' => 'compass', 'range' => 5, 'cornerLabels' => ['', 'low *right*', 'Thinkers', '']]));
+        $this->votes[$poll->getId()] = [$this->vote(1, ['x' => 2, 'y' => -1]), $this->vote(2, ['x' => -3, 'y' => 4]), $this->vote(3, ['x' => 2, 'y' => 1]), $this->vote(4, ['x' => 0, 'y' => 3])];
+
+        $md = $this->service()->start($this->room, 'alice')['text'];
+
+        $this->assertStringContainsString("## 1. Where do you stand? (Scale)\n\n- 4 answers\n- Centre of gravity (X / Y): 0.25 / 1.75\n"
+            . "- Top left · Thinkers: 1\n- Top right: 1\n- Bottom left: 0\n- Bottom right · low \\*right\\*: 1\n- On an axis: 1\n", $md);
+        $this->assertStringNotContainsString('Point (X / Y)', $md);
+
+        $this->votes[$poll->getId()] = [];
+        $md = $this->service()->start($this->room, 'alice')['text'];
+        $this->assertStringContainsString("- 0 answers\n- Centre of gravity (X / Y): —\n", $md);
+        $this->assertStringNotContainsString('On an axis', $md);
     }
 
     // ── Start, status, cancel ──────────────────────────────────────────────
@@ -324,11 +449,30 @@ class AiSummaryServiceTest extends TestCase {
         $this->stored[2] = $this->task(2, Task::STATUS_FAILED);
         $this->stored[3] = $this->task(3, Task::STATUS_SUCCESSFUL, 'I cannot help with that.');
         $this->stored[4] = $this->task(4, Task::STATUS_SUCCESSFUL, '{"questions":[{"n":1,"points":["choice questions are not sent"]}]}');
+        $this->stored[5] = $this->task(5, Task::STATUS_SUCCESSFUL, '{"questions":[{"n":2,"points":["Pizza leads","Pizza leads with 7 votes"]},{"n":3,"points":["Apples 5 times"]}]}');
+        $this->stored[6] = $this->task(6, Task::STATUS_CANCELLED);
 
         $this->assertSame(['status' => 'running'], $this->service()->status($this->room, 'alice', 1));
         $this->assertSame('failed', $this->service()->status($this->room, 'alice', 2)['status']);
-        $this->assertSame(['status' => 'failed', 'message' => 'The AI\'s answer could not be used. Try again.'], $this->service()->status($this->room, 'alice', 3));
-        $this->assertSame('failed', $this->service()->status($this->room, 'alice', 4)['status']);
+        $this->assertSame('failed', $this->service()->status($this->room, 'alice', 6)['status']);
+        foreach ([3, 4] as $id) {
+            $data = $this->service()->status($this->room, 'alice', $id);
+            $this->assertSame('done', $data['status'], 'an unusable answer still gives the numbers');
+            $this->assertSame([2, 3], $data['empty'], 'every question that went out is named');
+            $this->assertStringContainsString("- 4 answers\n- The pizza: 2 (50%)", $data['text']);
+            $this->assertStringNotContainsString('Key points (AI)', $data['text']);
+        }
+        $data = $this->service()->status($this->room, 'alice', 5);
+        $this->assertSame('done', $data['status']);
+        $this->assertSame([3], $data['empty'], 'question 3 lost its one point to a made-up number');
+        $this->assertStringContainsString("**Key points (AI)**\n\n- Pizza leads\n", $data['text']);
+        $this->assertStringNotContainsString('7 votes', $data['text']);
+        $this->assertSame(1, substr_count($data['text'], 'Key points (AI)'));
+    }
+
+    public function testStartWithoutAiNamesNoEmptyQuestion(): void {
+        $this->addPoll('choice', 'Pick one', [['id' => 'AA', 'label' => 'Paris']]);
+        $this->assertSame([], $this->service()->start($this->room, 'alice')['empty']);
     }
 
     // ── Routes ─────────────────────────────────────────────────────────────
@@ -393,6 +537,13 @@ class AiSummaryServiceTest extends TestCase {
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
+
+    /** The word cloud of try's tasks 9 and 10 as it went out. */
+    private function weekBlocks(): array {
+        $answers = [['intuitiv', 11], ['verwirrend', 10], ['flott', 8], ['aufgeräumter', 8], ['markant', 8], ['dicht', 7], ['flach', 7], ['unruhig', 7],
+            ['vertraut', 6], ['ausgefeilt', 6], ['leichter', 6], ['überladen', 5], ['gedrängt', 4], ['klar', 3], ['schneller', 3], ['ruhig', 3]];
+        return [2 => ['question' => 'Beschreibe die letzte Woche in drei Worten', 'total' => 37, 'answers' => $answers]];
+    }
 
     /**
      * 1 choice "Pick one" (Paris 3, Rome 1), 2 free text with a hidden answer,

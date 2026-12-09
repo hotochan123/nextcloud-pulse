@@ -4,6 +4,9 @@
 -->
 <template>
 	<div class="scr" :class="{ 'is-live': isLive, 'is-race': raceView }" :style="qStyle" :data-image="hasImage ? '' : null" :data-small="showSmallNote ? '' : null">
+		<!-- Live reactions rise at random places across the page (over the stage, no clicks),
+		     while the desk's switch "Reactions on projector" is on. -->
+		<StageReactions v-if="rxCounts" :counts="rxCounts" />
 		<!-- Below the minimum size (1280×720) a slim band at the bottom edge says so; the page
 		     gives up the band's height, so it covers nothing. Never in a frame (desk preview,
 		     PowerPoint embed) nor with ?embed=1. -->
@@ -61,6 +64,10 @@
 				</div>
 			</div>
 		</template>
+
+		<!-- An audience question the moderator put on the projector: it takes the
+		     whole page until it comes off again (lobby and running question alike). -->
+		<StageQa v-else-if="qa" :qa="qa" />
 
 		<!-- Lobby: no active question yet -->
 		<div v-else-if="!poll" class="scr-lobby" :class="{ 'is-paced': isPaced }">
@@ -120,6 +127,13 @@
 				<div v-if="quizEnded" class="scr-final">
 					<p class="scr-final-title">{{ t('pulse', 'Final standings') }}</p>
 					<Leaderboard class="scr-final-lb" :rows="leaderboard" :total="leaderboardTotal" :podium="true" :limit="5" split />
+				</div>
+
+				<!-- Slide: heading (head, or beside the image) and its text; no answers,
+				     no intake. The text is em of the stage, so the shrink loop fits it. Plain
+				     text with its line breaks, never v-html. -->
+				<div v-else-if="isSlide" class="scr-slide">
+					<p v-if="slideText" class="scr-slide-text">{{ slideText }}</p>
 				</div>
 
 				<!-- "Group with AI": the themes the moderator released, in place of the
@@ -194,7 +208,7 @@
 			<div class="scr-meta">
 				<div class="scr-meta-l">
 					<span v-if="practice" class="scr-chip is-practice"><PulseIcon name="warning" size="1em" /> {{ t('pulse', 'Practice run') }}</span>
-					<span class="scr-chip" :class="revealed ? 'is-done' : 'is-open'">
+					<span v-if="!isSlide || quizEnded" class="scr-chip" :class="revealed ? 'is-done' : 'is-open'">
 						<span v-if="!revealed && !timeUp && !closedHidden" class="scr-chip-dot" aria-hidden="true" />
 						{{ stateText }}
 					</span>
@@ -221,6 +235,7 @@ import axios from '@nextcloud/axios'
 import { PHONE_TIMEOUT, publicApi, pollImage, participantPage } from './util/routes.js'
 import { loadState } from '@nextcloud/initial-state'
 import { formatCode, remainingSecs, fmtDeadline } from './util/format.js'
+import { readDeskFeed, DESK_FEED_STALE_MS } from './util/desk-feed.js'
 import { windowState, trimRaceBoard, fitRaceRows, RACE_BOARD_ROWS } from './util/pace.js'
 import { reloadOnProtocolMismatch } from './util/protocol.js'
 import { nextQuestionK, questionTooTall } from './util/question-fit.js'
@@ -235,6 +250,8 @@ import Leaderboard from './components/Leaderboard.vue'
 import WordCloud from './components/WordCloud.vue'
 import QrCode from './components/QrCode.vue'
 import StageRace from './components/StageRace.vue'
+import StageQa from './components/StageQa.vue'
+import StageReactions from './components/StageReactions.vue'
 
 // Floor of the shrink loop (§2.3): below it the stage is only readable from 5 m —
 // then there is too much content on it.
@@ -243,7 +260,7 @@ const FIT_FLOOR_PX = 24
 export default {
 	name: 'Screen',
 	mixins: [pollingMixin],
-	components: { PulseIcon, ResultsView, CountdownRing, IntakeBoard, StageOpen, StageThemes, Leaderboard, WordCloud, QrCode, StageRace },
+	components: { PulseIcon, ResultsView, CountdownRing, IntakeBoard, StageOpen, StageThemes, Leaderboard, WordCloud, QrCode, StageRace, StageQa, StageReactions },
 	data() {
 		return {
 			code: loadState('pulse', 'code', ''),
@@ -259,7 +276,12 @@ export default {
 			qK: 1,
 			metaFs: 23,      // measured class C — lower bound of the word cloud (§7.7)
 			answered: 0,
-			present: 0,
+			ownPresent: 0,   // "N here" of this page's own poll
+			// The desk's values while this page is its preview (util/desk-feed.js):
+			// { present, pollId, remaining, at } — at = Date.now() of the last message.
+			deskFeed: null,
+			qa: null,      // audience question on the projector (moderated rooms), null = none
+			rxCounts: null, // live reaction counts of the room while they show on the projector, null = off
 			leaderboard: null,
 			// The final standings arrive as the top 10 (lib/Service/PublicPayload.php);
 			// this is how many there are in all.
@@ -418,6 +440,13 @@ export default {
 		},
 		// Image question: two-column stage, head on the right (§7.1). At the end of the quiz
 		// the big screen belongs to the final standings, then the image no longer counts.
+		// A slide (no question): content only, nothing to answer or reveal.
+		isSlide() {
+			return !!this.poll && this.poll.type === 'slide'
+		},
+		slideText() {
+			return (this.isSlide && this.poll.slide && this.poll.slide.text) || ''
+		},
 		hasImage() {
 			return !!this.poll && !!this.poll.image && !this.quizEnded
 		},
@@ -562,7 +591,19 @@ export default {
 			return !!this.poll && this.poll.status === 'ended'
 				&& Array.isArray(this.leaderboard) && this.leaderboard.length > 0
 		},
+		// In the desk's preview the desk is the one source of "N here" and the
+		// remaining time (same number, same second as its header); a desk that
+		// has gone quiet (closed, other tab) hands back to this page's own poll.
+		deskFed() {
+			return this.deskFeed !== null && this.nowSec * 1000 - this.deskFeed.at < DESK_FEED_STALE_MS
+		},
+		present() {
+			return this.deskFed ? this.deskFeed.present : this.ownPresent
+		},
 		remaining() {
+			// The desk's time only for the question it is about: right after a
+			// switch this page may still show the previous one for a poll.
+			if (this.deskFed && this.poll && this.poll.timeLimit && this.poll.id === this.deskFeed.pollId) return this.deskFeed.remaining
 			return remainingSecs(this.poll, this.nowSec, this.serverSkew)
 		},
 		// The stage computes entirely in em; exactly this one px value is
@@ -572,6 +613,8 @@ export default {
 		// The content (text, image, labels) belongs in it: an edited
 		// running question with longer text would otherwise cut off the bottom rows.
 		fitKey() {
+			// An audience question covers the stage: nothing to fit until it is gone.
+			if (this.qa) return null
 			// Self-paced: everything that changes rows or columns — not the numbers IN
 			// the rows (otherwise it would jump to the base size on every fetch).
 			// When released, the length of the final standings counts (podium + list).
@@ -587,7 +630,7 @@ export default {
 			const p = this.poll
 			const labels = (list) => (list || []).map((o) => o.label).join('\u0001')
 			const content = [p.question, p.image, labels(p.options), labels((p.match || {}).items),
-				labels((p.match || {}).targets), JSON.stringify(p.scale || null), p.explanation || ''].join('\u0002')
+				labels((p.match || {}).targets), JSON.stringify(p.scale || null), p.explanation || '', this.slideText].join('\u0002')
 			return p.id + ':' + content + ':' + (this.quizEnded
 				? 'final:' + (this.leaderboard || []).length
 				: (this.showResults && r)
@@ -662,6 +705,7 @@ export default {
 		window.addEventListener('resize', this.fitStage)
 		window.addEventListener('resize', this.measureMeta)
 		window.addEventListener('resize', this.measureSize)
+		if (window.parent !== window) window.addEventListener('message', this.onDeskFeed)
 		this.measureSize()
 		this.measureMeta()
 		// Web fonts load after the first paint; without this second pass
@@ -675,10 +719,11 @@ export default {
 			document.addEventListener('visibilitychange', this.onPollVisibility)
 		}
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.pollStopped = true
 		document.body.classList.remove('pulse-beamer')
 		window.removeEventListener('resize', this.fitStage)
+		window.removeEventListener('message', this.onDeskFeed)
 		window.removeEventListener('resize', this.measureMeta)
 		window.removeEventListener('resize', this.measureSize)
 		this.pollClear()
@@ -691,6 +736,14 @@ export default {
 		},
 		hideSmallNote() {
 			this.smallNoteHidden = true
+		},
+		// A message of the desk around this preview; anything else is ignored.
+		onDeskFeed(event) {
+			const feed = readDeskFeed(event, { origin: window.location.origin, parent: window.parent, self: window, code: this.code })
+			if (!feed) return
+			const now = Date.now()
+			this.nowSec = Math.floor(now / 1000)
+			this.deskFeed = { ...feed, at: now }
 		},
 		base(suffix = '') {
 			return publicApi(this.code, suffix)
@@ -710,7 +763,9 @@ export default {
 			if (!data.results || data.results.type !== 'words') this.cloudStats = null
 			if (data.room) this.roomTitle = data.room.title || ''
 			this.answered = data.answered || 0
-			this.present = data.present || 0
+			this.ownPresent = data.present || 0
+			this.qa = data.qa || null
+			this.rxCounts = (data.reactions && data.reactions.counts) || null
 			if ('practice' in data) this.practice = !!data.practice
 			this.leaderboard = data.leaderboard || null
 			this.leaderboardTotal = data.leaderboardTotal || 0
@@ -1121,6 +1176,12 @@ export default {
 .scr-img { display: block; max-width: 44vw; max-height: 68vh; object-fit: contain; filter: var(--pulse-image-filter); }
 
 /* Revealed without votes (§7.9) */
+/* Slide: the text below the heading, centred in what the stage has left. */
+.scr-slide { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; }
+.scr-slide-text {
+	margin: 0; font-size: 0.9em; line-height: 1.3; color: var(--pulse-text);
+	white-space: pre-line; overflow-wrap: anywhere;
+}
 .scr-empty { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; gap: 0.6em; }
 .scr-empty-txt { margin: 0; text-align: center; font-weight: 700; color: var(--pulse-meta); }
 /* Ring on the question axis: it sizes itself by the question size (§6.5). */

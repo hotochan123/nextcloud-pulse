@@ -16,6 +16,13 @@
  * code comments" in docs/DEVELOPMENT.md).
  */
 
+/* Vue 3 mounts into these containers instead of replacing them (as Vue 2
+   did): without a box of their own, the app's root sits in the page as before. */
+#pulse-app,
+#pulse-public-app {
+	display: contents;
+}
+
 /* ══ Buttons — ONE hierarchy ════════════════════════════════════════════════ */
 .pulse-btn {
 	font-family: inherit;
@@ -183,6 +190,15 @@
 .srows--stretch > .srow { display: flex; flex: 1 0 auto; height: auto; min-height: 1.9em; max-height: 3.2em; }
 .srows--stretch > .srow > .srow-text--track { position: relative; inset: auto; flex: 1 1 auto; }
 .srows--stretch.is-tall > .srow { max-height: 3.4em; }
+/* Desk rows (D7): the stage grammar in a 15 px size for the moderator's desk. The
+   track layer is in the flow, so a long label wraps and the row grows with it
+   instead of clipping; the fill layer covers the same box. */
+.desk-rows { font-size: 15px; }
+.srows.desk-rows > .srow { display: flex; height: auto; min-height: 2.5em; }
+.desk-rows > .srow > .srow-text--track { position: relative; inset: auto; flex: 1 1 auto; }
+.desk-rows .srow-text { padding-block: .3em; }
+.desk-rows .srow-label { white-space: normal; overflow-wrap: anywhere; }
+.desk-rows .srow-flag { font-size: .8em; }
 
 .srow {
 	position: relative;
@@ -244,6 +260,11 @@
 	font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .srow-flag { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .2em; font-weight: 800; white-space: nowrap; }
+/* The word ("leading", "correct") is a marker beside the label, not a second label: a little smaller, and the
+   value beside it drops its reserved width (it is right-aligned anyway), so a short label next to it is not
+   cut to "Team spa…" while the reserve sits empty. */
+.srows--stretch .srow-flag { font-size: .8em; }
+.srow-flag ~ .srow-val { min-width: 0; }
 .srow-mark { flex: 0 0 auto; }
 
 /* Reveal (§4.2): four carriers for the solution — saturation, ring, check mark,
@@ -323,22 +344,8 @@
 .pace-race-row { --opt-fill: var(--pulse-viz); --opt-ink: var(--pulse-viz-ink); }
 .pace-race-row.is-done { --opt-fill: var(--pulse-readout); --opt-ink: var(--pulse-state-done-ink); }
 .pace-race-row.is-idle { --opt-fill: var(--pulse-text-2); --opt-ink: var(--pulse-bg); }
-/* Public page without a theme choice (<body data-themes="">, the projector in the
-   classroom): NC only switches to dark there via prefers-color-scheme
-   (:root), and none of the dark blocks in pulse-tokens.css apply. Track and
-   text turn dark, data colour and readout would stay light — measured 28.09.:
-   "Finished" #33465e on #292929 = 1.51:1, questions #0e7c8b = 2.96:1. So only the
-   race rows pull in the dark values (the same as in the
-   token blocks: #43c3d8 = 6.9:1 and #c3d2e4 = 9.5:1 on #292929); the
-   rest of the public projector stays as it is (moderated mode unchanged). */
-@media (prefers-color-scheme: dark) {
-	[data-themes=""] .pace-race-row {
-		--pulse-viz: #43c3d8;
-		--pulse-viz-ink: #062a30;
-		--pulse-readout: #c3d2e4;
-		--pulse-state-done-ink: #0d1620;
-	}
-}
+/* On a public page without a theme choice the race rows take their dark values
+   from the dark token block (pulse-tokens.css, [data-themes=""] .scr / .pulse-part). */
 .pace-race-row .srow-val { min-width: 2.5em; }
 
 /* "You" pill — identical in list, bar, podium. */

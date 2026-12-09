@@ -10,7 +10,7 @@
  * fetches the matching bundle.
  */
 
-export const PROTOCOL = 3
+export const PROTOCOL = 4
 
 // Marker per tab: for which server protocol a reload has already happened.
 const MARK_KEY = 'pulse-protocol-reload'

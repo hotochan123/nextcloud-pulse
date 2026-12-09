@@ -53,6 +53,7 @@ const REFRESH = 5000
 
 export default {
 	name: 'LivePlayers',
+	emits: ['room', 'removed', 'conflict'],
 	components: { PulseIcon, PulseMenu },
 	props: {
 		code: { type: String, required: true },
@@ -87,7 +88,7 @@ export default {
 		this.timer = null
 		this.seq = 0
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.stop()
 	},
 	methods: {

@@ -63,6 +63,7 @@ class OwnerActivityTest extends TestCase {
         $p = ['ABCDEF', 7];
         return [
             'summary' => ['summary', $c],
+            'summaryOverview' => ['summaryOverview', $c],
             'exportCsv' => ['exportCsv', $c],
             'saveCsvToFiles' => ['saveCsvToFiles', $c],
             'duplicate' => ['duplicate', $c],
@@ -91,10 +92,15 @@ class OwnerActivityTest extends TestCase {
             'unlockPoll' => ['unlockPoll', $p],
             'moderateAnswer' => ['moderateAnswer', $p],
             'aiHelp' => ['aiHelp', $c],
+            'nicknames' => ['nicknames', $c],
             'groupAnswers' => ['groupAnswers', $p],
             'gradeSuggestion' => ['gradeSuggestion', $p],
             'demoSeed' => ['demoSeed', $c],
             'demoClear' => ['demoClear', $c],
+            'questions' => ['questions', $c],
+            'question' => ['question', $p],
+            'reactions' => ['reactions', $c],
+            'setReactions' => ['setReactions', $c],
         ];
     }
 
@@ -204,8 +210,10 @@ class OwnerActivityTest extends TestCase {
             }
         }
         sort($readers);
-        // Room.php only declares the getter (@method).
-        $this->assertSame(['Controller/RoomApiController.php', 'Db/Room.php', 'Service/RoomService.php'], $readers);
+        // Room.php only declares the getter (@method); ShareApiController
+        // touches for the owner's share routes and for colleagues using the deck;
+        // DeckFileController for the export and import of a deck file.
+        $this->assertSame(['Controller/DeckFileController.php', 'Controller/RoomApiController.php', 'Controller/ShareApiController.php', 'Db/Room.php', 'Service/RoomService.php'], $readers);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
@@ -259,6 +267,8 @@ class OwnerActivityTest extends TestCase {
             $this->createMock(\OCA\Pulse\Service\ModerationService::class),
             $this->createMock(\OCA\Pulse\Service\ThemeService::class),
             $this->createMock(\OCA\Pulse\Service\GradingSuggestionService::class),
+            $this->createMock(\OCA\Pulse\Service\QaService::class),
+            $this->createMock(\OCA\Pulse\Service\ReactionService::class),
         );
     }
 

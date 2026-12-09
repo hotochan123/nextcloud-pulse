@@ -9,7 +9,9 @@ namespace OCA\Pulse\Service;
 
 use OCA\Pulse\AppInfo\Application;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\Config\IUserConfig;
 use OCP\IAppConfig;
+use OCP\ICacheFactory;
 use OCP\IConfig;
 use OCP\IL10N;
 
@@ -22,8 +24,10 @@ use OCP\IL10N;
  * - a daily limit per account (app config ai_daily_limit, default 30,
  *   0–1000) for the AI tasks a moderator starts; the automatic check of
  *   answers for the projector is not counted. Counted in the user value
- *   ai_day = "YYYY-MM-DD:n" (server time zone). Approximate like the other
- *   limits: two starts at the same moment may both pass;
+ *   ai_day = "YYYY-MM-DD:n" (server time zone). claimDaily checks and counts
+ *   in one step under a short lock in the locking cache, so starts at the
+ *   same moment cannot all pass; without a locking cache it is approximate
+ *   like the other limits;
  * - the notice an account confirms once before its first AI use (user
  *   value ai_notice = '1').
  */
@@ -40,6 +44,8 @@ class AiPolicy {
         private IConfig $config,
         private ITimeFactory $timeFactory,
         private IL10N $l10n,
+        private ?ICacheFactory $cacheFactory = null,
+        private ?IUserConfig $userConfig = null,
     ) {
     }
 
@@ -120,6 +126,57 @@ class AiPolicy {
     /** One more AI task started by this account today. */
     public function countDaily(string $uid): void {
         $this->config->setUserValue($uid, Application::APP_ID, self::PREF_DAY, $this->today() . ':' . ($this->usedToday($uid) + 1));
+    }
+
+    /**
+     * Count one AI task against today's limit, or refuse: checked and counted
+     * in one step, so parallel starts cannot all pass a check that read the
+     * same count. Before scheduling; refundDaily when it never got scheduled.
+     *
+     * @throws AiDraftException 429 once today's tasks reached the limit
+     */
+    public function claimDaily(string $uid): void {
+        $this->locked($uid, function () use ($uid): void {
+            $this->assertDaily($uid);
+            $this->countDaily($uid);
+        });
+    }
+
+    /** Give back a claimed task that never reached the provider. */
+    public function refundDaily(string $uid): void {
+        $this->locked($uid, function () use ($uid): void {
+            $used = $this->usedToday($uid);
+            if ($used > 1) {
+                $this->config->setUserValue($uid, Application::APP_ID, self::PREF_DAY, $this->today() . ':' . ($used - 1));
+            } elseif ($used === 1) {
+                $this->config->deleteUserValue($uid, Application::APP_ID, self::PREF_DAY);
+            }
+        });
+    }
+
+    /**
+     * Run $fn alone for this account: a short lock in the locking cache, and
+     * the count read fresh (the user config keeps what it read earlier in the
+     * request). Without a locking cache Nextcloud hands out one that always
+     * grants the lock.
+     *
+     * @throws AiDraftException 429 when the lock stays taken
+     */
+    private function locked(string $uid, callable $fn): void {
+        $cache = $this->cacheFactory?->createLocking('pulse-ai-day');
+        $key = md5($uid);
+        for ($try = 0; $cache !== null && !$cache->add($key, 1, 10); $try++) {
+            if ($try >= 100) {
+                throw new AiDraftException($this->l10n->t('Please try again in a moment.'), 429);
+            }
+            usleep(20_000);
+        }
+        try {
+            $this->userConfig?->clearCache($uid);
+            $fn();
+        } finally {
+            $cache?->remove($key);
+        }
     }
 
     /** An int, or a string of digits; anything else (decimals, "", bool) null. */

@@ -103,6 +103,32 @@ class PresenceMapper extends QBMapper {
     }
 
     /**
+     * Last heartbeat per room (MAX(last_seen)) for several rooms in one query
+     * per 1000 rooms: the room list's "live" state and "last presented".
+     * Rooms without a row are missing from the result.
+     *
+     * @param list<int> $roomIds
+     * @return array<int, int> room id => last_seen
+     */
+    public function lastSeenByRooms(array $roomIds): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique(array_map('intval', $roomIds))), 1000) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->select('room_id')
+                ->selectAlias($qb->func()->max('last_seen'), 'last')
+                ->from($this->getTableName())
+                ->where($qb->expr()->in('room_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))
+                ->groupBy('room_id');
+            $result = $qb->executeQuery();
+            while ($row = $result->fetch()) {
+                $out[(int)$row['room_id']] = (int)$row['last'];
+            }
+            $result->closeCursor();
+        }
+        return $out;
+    }
+
+    /**
      * @return Presence[] all rows of a room ("Last active" in the progress view)
      */
     public function findByRoom(int $roomId): array {

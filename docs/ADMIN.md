@@ -108,16 +108,21 @@ means "unlimited"), and a change takes effect within a few seconds.
 | `max_question_length` | 1000 | characters of a question text |
 | `max_image_bytes_per_owner` | 209715200 (200 MB) | question images of all rooms of one account, counted as stored – Pulse re-encodes every upload as PNG or JPEG, which can be several times the size of the upload |
 | `max_players_per_room` | 600 | players who have joined one quiz: every player of a moderated quiz, started or not in a self-paced one (the self-paced cap of 300 who have started is fixed); the flood guard on joining grows with it |
-| `max_new_players_per_address` | 120 | new names per address and self-paced quiz within ten minutes – raise it when a larger class or a lecture hall joins from behind one address |
+| `max_new_players_per_address` | 120 | new names per address and quiz (moderated or self-paced) within ten minutes – raise it when a larger class or a lecture hall joins from behind one address |
+| `max_shares_per_room` | 100 | users and groups one room is shared with |
+| `max_ai_checks_per_minute` | 300 | AI checks of new answers per question and minute while "AI help" is on (one check covers a whole vote); above it a vote with answers not checked yet is refused with "Too many new answers right now" instead of going through unchecked |
 | `rate_limit_create` | 30 | new rooms per account and minute |
 | `rate_limit_duplicate` | 10 | room copies per account and minute |
 | `rate_limit_add_poll` | 120 | new questions per account and minute |
 | `rate_limit_upload_image` | 30 | image uploads per account and minute |
 | `rate_limit_demo` | 30 | batches of demo votes per account and minute |
-| `rate_limit_save_file` | 30 | results CSVs and summaries saved into Files per account and minute |
+| `rate_limit_save_file` | 30 | results CSVs, summaries and deck files saved into Files per account and minute |
 | `rate_limit_ai_draft` | 10 | AI quiz drafts started per account and minute |
 | `rate_limit_ai_summary` | 10 | AI summaries started per account and minute |
 | `rate_limit_ai_grade` | 10 | AI grading suggestions started per account and minute |
+| `rate_limit_ai_group` | 10 | AI groupings of answers started per account and minute |
+| `rate_limit_share` | 60 | shares added and searches for colleagues per account and minute |
+| `rate_limit_import` | 20 | deck file previews and imports per account and minute |
 
 How good the AI results are depends on the text-generation model set up in
 Nextcloud: Pulse is tested with Mistral Small 4 (via Infomaniak); smaller or
@@ -126,8 +131,10 @@ local models may give weaker drafts, filters, themes and summaries.
 The AI settings of the admin section "Pulse" are app config values too:
 `ai_enabled` (`1`, `0` = no AI in Pulse) and `ai_daily_limit` (default 30, 0–1000:
 AI tasks a moderator starts per account and calendar day in the server's time
-zone, counted approximately like the caps above; the automatic check of answers
-for the projector is not counted). A reached daily limit answers 429 with its own
+zone; the automatic check of answers for the projector is not counted). Starts
+at the same moment cannot exceed it while Nextcloud has a locking cache
+(`memcache.locking`, for example Redis); without one it is approximate like the
+caps above. A reached daily limit answers 429 with its own
 message.
 
 A cap answers with a message (400), a rate limit with "Too many attempts. Please
@@ -158,17 +165,92 @@ network.
 - Joining a quiz: 2,400 requests per address and room within ten minutes (four
   per possible player, more with a higher `max_players_per_room`), in both
   modes – only a guard against floods.
-- Moderated quiz: at most 600 players (`max_players_per_room`).
+- Moderated quiz: at most 600 players (`max_players_per_room`), at most 120
+  new names per address and room within ten minutes
+  (`max_new_players_per_address`).
 - Self-paced quiz: at most 300 players who have started and 600 who have
   joined (`max_players_per_room`); at that ceiling, while the quiz is open,
   players who joined more than ten minutes ago and never started make room. At
   most 120 new names per address and room within ten minutes
   (`max_new_players_per_address`).
+- Audience questions (moderated rooms): 280 characters per question, 32 per
+  name, 10 questions per phone and 300 per room that the desk has not hidden
+  (900 in all); per address and room at most 30 questions and 1,200 votes
+  within ten minutes. Sending or voting needs
+  the voter cookie of the page.
+- Live reactions (moderated rooms): one per phone and kind (a second tap takes
+  it back), 10 taps per phone within 10 seconds, 1,200
+  phones per room, and per address and room at most 6,000 within ten
+  minutes. Sending needs the voter cookie of the page.
 - Word cloud: a vote with more than twice the allowed number of words (at least
   20) is refused; long words and texts are cut before they are processed.
+- Deck files (import): at most 64 MB per file, 256 entries in its ZIP, 2 MB for
+  its `deck.json` and 96 MB in all once unpacked, 5 MB per image and 500
+  questions; every question then goes through the caps above.
+- Spreadsheet and GIFT files (import): at most 2 MB as text (CSV, GIFT); of an
+  XLSX only the workbook, its relations, the shared strings and the first sheet
+  are read, each at most 8 MB unpacked; a spreadsheet (CSV or XLSX) at most
+  5,000 rows, blank ones included, 40 columns and 4,096 characters per XLSX
+  cell; 500 questions.
+- Moodle XML files (import): at most 16 MB (images come inside as base64),
+  300,000 tags and attributes (counted as `<` and `=`), 500
+  questions (categories not counted), 5 MB per image.
 
 ## Security notes
 
+- **Deck files.** An exported `.pulse` file contains the solutions of the deck
+  (never results, players, the room code, or participants' free-text answers –
+  neither those marked wrong nor those graded correct), so it is for people
+  who may see them. The same holds for Moodle XML and for what colleagues see
+  and copy of a shared deck. A participant's answer graded correct stays part
+  of the solution in the owner's own room (equal answers are accepted at once),
+  marked as such; answers graded before this marking existed cannot be told
+  apart and travel as the author's. An imported file is untrusted: it is read in
+  memory and never unpacked to disk, entries are read with a length cap whatever
+  their header declares, an image must be named `images/<name>.png|jpg` and
+  come from the same file, every image is re-encoded like an upload, every
+  question passes the composer's checks and caps, and texts stay plain text.
+  An XLSX is XML: a part with a DOCTYPE or an entity is refused, every part is
+  read as UTF-8 whatever encoding it declares (the check and the parser see the
+  same text), and nothing is loaded from the network; GIFT text is split without backtracking patterns.
+  Moodle XML is refused as a whole when it has a DOCTYPE or an entity, is read
+  as UTF-8 whatever encoding it declares (the checks and the parser see the
+  same text), is read without network access, and its texts become plain text.
+  The owner imports into a room by its code; a colleague with "Also edit" into a
+  deck shared with them by the share's id (`/api/1.0/shared/{id}/import`), from
+  their device or their own Files only, under the same checks, caps, image budget
+  of the owner and self-paced lock; "Use and copy" gets 403 before the file is
+  read. Colleagues with either right may export a deck shared with them.
+- **Answers to a Knorke board.** The moderator's browser talks to Knorke's own
+  API on the same server, with the moderator's session and request token, so
+  Knorke's permission checks decide (a board without the right to edit gives an
+  error, nothing is written). Pulse has no route for it and stores nothing; its
+  server only tells the page whether Knorke is enabled for the account. Only the
+  answer texts, their counts and the question go to Knorke, never names or ids,
+  and no hidden or held-back answer. "Mind map to Knorke" sends the same and the
+  theme titles of "Group with AI"; for it the desk's results list the keys of each
+  theme's visible answers (moderator only, never in the public state).
+- **Sharing a deck.** A room shared with a colleague is named by its id in the
+  colleague's routes (`/api/1.0/shared/{id}`), never by its code: the code is the
+  participants' token, and with it the public projector and summary would show
+  the owner's rounds. What a colleague receives holds the questions and their
+  solutions only, without the code, the run state, votes, players, hidden answers
+  or the free-text answers the owner marked wrong; a copy leaves those out too.
+  Results, CSV, run control, settings, AI and the shares stay owner-only (404 for
+  anyone else, as before); a colleague with "use and copy" gets 403 on editing.
+  Access is checked on every request against the shares and the current group
+  membership. Nextcloud's sharing settings apply (sharing off for the owner, group
+  sharing off, sharing only within one's groups; the colleague search follows its
+  rules on listing accounts), to existing shares as well: switching one of them
+  on later cuts the shares it no longer allows, and switching it back restores
+  them. A deleted account or group takes its shares along; if Pulse was disabled
+  at the time, the daily cleanup removes them – an account's at once, a group's
+  once it has been missing for seven days, so a directory that is unavailable
+  for a while (an LDAP app disabled for an upgrade) loses nothing.
+  A colleague cannot change or delete a question that runs in the owner's room
+  or has answers there (409): an edit resets a question's votes, and the
+  results stay the owner's. Images a colleague adds count towards the owner's
+  image budget.
 - **AI in general.** An admin can switch all AI of Pulse off (admin section
   "Pulse"; the route is admin-only, CSRF-protected) and cap the AI tasks per
   account and day. Before an account's first AI use the server refuses to start
@@ -195,7 +277,11 @@ network.
   have read and edited; a moderator can only read their own task of that room.
 - **Anonymous participants.** A random voter token in a cookie discourages
   double voting without identifying anyone; whoever clears their cookies can
-  vote again. In a quiz, participants only give a nickname.
+  vote again. In a quiz, participants only give a nickname. With "Generated
+  nicknames" on, the join only accepts a name of the word lists in
+  `lib/Service/nickname-words.json` in its exact spelling (no lookalike or
+  invisible character gets through); the switch is a preference of the room's
+  owner and goes with the room.
 - **Voter cookie.** On https with Nextcloud at the root of its domain the cookie
   is called `__Host-pulse_vt` (Secure, `Path=/`, no `Domain`, `HttpOnly`,
   `SameSite=Lax`). Browsers accept such a cookie only from this very origin, so
@@ -211,7 +297,9 @@ network.
   `_.Host-pulse_vt`, which any sibling subdomain may set – is ignored, as PHP
   itself ignores it.
 - **Votes only from the page itself.** Joining, voting and moving on in a
-  self-paced quiz (`POST /s/{code}/join`, `/vote`, `/next`) need
+  self-paced quiz, sending or upvoting an audience question and sending a
+  live reaction
+  (`POST /s/{code}/join`, `/vote`, `/next`, `/questions`, `/questions/{id}/vote`, `/react`) need
   `X-Requested-With: XMLHttpRequest`, which the page's own script sends, or
   `Sec-Fetch-Site: same-origin`; anything else gets 403 and no cookie. A form
   on another site, a sibling subdomain included, can therefore neither vote or
@@ -226,10 +314,12 @@ network.
   Requests from a blocked address are not counted, so phones still polling a
   deleted room neither prolong the block nor grow the list of attempts that
   Nextcloud reads for that address on every check, its login included.
-  The price: an address can still tell existing from unknown codes, even while
-  it is blocked; only a rate limit in front of Nextcloud (in the reverse
-  proxy, for `/apps/pulse/s/` and `/apps/pulse/screen/`) bounds how fast. An
-  admin lifts a block with `occ security:bruteforce:reset <address>`. The
+  While an address is blocked, existing rooms count as well: 300 requests per
+  ten minutes for rooms in which the phone is not active yet, then an existing
+  room answers like an unknown code. So a blocked address can tell existing
+  from unknown codes for at most 300 codes per ten minutes, while phones
+  already in a room keep going and a hall behind the address still gets in.
+  An admin lifts a block with `occ security:bruteforce:reset <address>`. The
   moderator API answers someone else's room exactly like an unknown code (404
   "Room not found."), so a logged-in account learns no more there.
 - **Ballot stuffing.** Without an account, anyone with the code can vote again
@@ -271,7 +361,23 @@ network.
   after the reveal); the participant's own phone keeps showing their own
   answer and is not told. The AI is a help, not a guarantee: it can miss
   something or flag something harmless, and the 10-second limit lets answers
-  through unchecked when it is slow.
+  through unchecked when it is slow. A phone has at most 120 votes per room and
+  minute, and each question at most `max_ai_checks_per_minute` checks: a
+  script cannot flood the provider (or its queue, to slip an answer past it)
+  – above the budget, new answers are refused, not let through.
+- **Audience questions.** A new question reaches nobody but the desk and its
+  author until the room owner releases it; the phones never get a voter token,
+  the AI state, or someone else's question that is not released, and the
+  projector only the one the owner put on it. One vote per phone rests on the
+  voter cookie, like votes (see "Ballot stuffing"). With "AI help" on, only the
+  question text goes to the provider (no name, no token). Names and questions
+  are escaped in the CSV like nicknames.
+- **Live reactions.** They are anonymous: a phone gets only its own pressed
+  reactions (read by its voter cookie), no counts and no voter token, the
+  projector only how often each was switched on in the room (and nothing while
+  "Reactions on projector" is off), the desk how many phones have each pressed. The limit per phone
+  rests on the voter cookie (see "Ballot stuffing"); a phone's row is changed
+  by compare-and-set, so parallel requests of one phone never pass it.
 - **Group with AI.** Only in polls, started only by the room owner on the desk with "AI help"
   on (a quiz room refuses it, and themes stored there earlier reach neither the desk
   nor the audience): the most frequent 200 visible answer texts go to the same provider,
@@ -308,9 +414,9 @@ network.
   the rest of Nextcloud keep `SAMEORIGIN`.
 - **office.js in your origin.** The add-in shell loads Microsoft's `office.js`
   from Microsoft's CDN into your Nextcloud's origin. Inside PowerPoint there
-  is no Nextcloud session, but opened in a browser where you are logged in to
-  Nextcloud, that third-party script has the reach of your session. Test the
-  add-in address in a private window (see `office-addin/README.md`). The add-in
+  is no Nextcloud session; a visitor who is logged in to Nextcloud (the
+  address opened in a normal browser) gets the shell without `office.js`, so
+  the third-party script never runs with a session. The add-in
   manifest asks PowerPoint only for the `Restricted` permission – the document
   settings in which the room code travels with the `.pptx` – so script inside
   the add-in cannot read or change the presentation. A manifest downloaded
@@ -321,7 +427,18 @@ network.
   parameters, so they do not end up in exception traces in `nextcloud.log`.
 - **Retention.** Rooms, with their answers and nicknames, are deleted by the
   daily job as described under
-  [Automatic clean-up](FEATURES.md#automatic-clean-up).
+  [Automatic clean-up](FEATURES.md#automatic-clean-up): after 30 days without
+  use, and at most 30 days after half a year without the owner.
+- **Personal data.** Of participants Pulse stores what they type – nicknames,
+  answers, audience questions – under a random voter token from a cookie; no
+  account, no IP address (addresses only reach Nextcloud's rate limits and
+  brute-force protection). Of an owner: their rooms, and a few preferences
+  (AI notice, AI uses today, room switches). Deleting an account deletes its
+  rooms and preferences. Nextcloud's "User migration" app exports an account's
+  Pulse data – every room's deck file and its results as CSV – and imports the
+  decks as new rooms (results do not come back).
+- **AI tasks.** Deleting a room or a question, or resetting a room, deletes its
+  AI tasks from Nextcloud's task table, participants' answers included.
 - As described in the
   [README](../README.md#how-this-app-is-built-ai-disclosure), the code has not
   had an independent human review or a security audit; the AI agents' own
@@ -361,8 +478,8 @@ network.
   their time is up, withholding verdicts until the end, or a question order per
   person would each narrow it.
 - More than 120 people behind one address (a lecture hall on one NAT) who join
-  the same self-paced quiz within ten minutes: the rest get "Too many attempts.
+  the same quiz within ten minutes: the rest get "Too many attempts.
   Please wait a moment." until the window slides on. Raise
   `max_new_players_per_address` for such rooms (see [Limits](#limits)).
-- The add-in shell loads `office.js` even when it is opened outside Office;
-  loading it only inside an Office host is still to do.
+- The add-in shell loads `office.js` outside Office too, for a visitor without
+  a Nextcloud session; loading it only inside an Office host is still to do.

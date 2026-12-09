@@ -95,16 +95,23 @@ class AiDraftService {
             throw new AiDraftException($this->l10n->t('AI is not available.'), 503);
         }
         $this->policy->assertNotice($uid);
-        $this->policy->assertDaily($uid);
-        $source = $topic !== '' ? $topic : $this->fileText($uid, $path);
-        $task = new Task(self::TASK_TYPE, ['input' => self::prompt($source, $topic !== '', $n)], Application::APP_ID, $uid, self::customId($room));
+        $this->policy->claimDaily($uid);
+        $scheduled = false;
         try {
-            $this->tasks->scheduleTask($task);
-        } catch (\Throwable $e) {
-            $this->logger->warning('Pulse: AI draft could not be scheduled', ['exception' => $e, 'app' => Application::APP_ID]);
-            throw new AiDraftException($this->l10n->t('AI is not available.'), 503);
+            $source = $topic !== '' ? $topic : $this->fileText($uid, $path);
+            $task = new Task(self::TASK_TYPE, ['input' => self::prompt($source, $topic !== '', $n)], Application::APP_ID, $uid, self::customId($room));
+            try {
+                $this->tasks->scheduleTask($task);
+            } catch (\Throwable $e) {
+                $this->logger->warning('Pulse: AI draft could not be scheduled', ['exception' => $e, 'app' => Application::APP_ID]);
+                throw new AiDraftException($this->l10n->t('AI is not available.'), 503);
+            }
+            $scheduled = true;
+        } finally {
+            if (!$scheduled) {
+                $this->policy->refundDaily($uid);
+            }
         }
-        $this->policy->countDaily($uid);
         return ['task' => (int)$task->getId()];
     }
 

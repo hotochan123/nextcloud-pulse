@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace OCA\Pulse\Service;
 
 /**
- * Self-paced join refused because this address has already added
+ * Quiz join refused because this address has already added
  * PaceService::NEW_PLAYER_LIMIT new players to the room within
  * PaceService::JOIN_PERIOD (VoteService::countNewPlayer).
  *

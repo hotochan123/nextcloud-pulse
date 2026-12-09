@@ -164,7 +164,8 @@ class AnswerRulesGoldenTest extends TestCase {
         foreach (['TYPES_POLL', 'TYPES_QUIZ'] as $name) {
             $types = [...$types, ...(new \ReflectionClassConstant(DeckService::class, $name))->getValue()];
         }
-        $types = array_values(array_unique($types));
+        // A slide takes no answers: VoteService refuses the vote before the rules (SlideTest).
+        $types = array_values(array_diff(array_unique($types), ['slide']));
         sort($types);
         $table = array_keys(self::DISPATCH);
         sort($table);

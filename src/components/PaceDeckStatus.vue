@@ -41,6 +41,7 @@ import PulseIcon from './ui/PulseIcon.vue'
 
 export default {
 	name: 'PaceDeckStatus',
+	emits: ['counts', 'skew', 'window', 'gone', 'not-paced'],
 	components: { PulseIcon },
 	mixins: [progressPoll],
 	props: {

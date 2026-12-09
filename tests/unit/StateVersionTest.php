@@ -200,6 +200,29 @@ class StateVersionTest extends TestCase {
         $this->assertNotSame($before, $this->version());
     }
 
+    public function testLiveReactionsChangeOnlyTheProjectorsVersionWhileShown(): void {
+        // ReactionService::screenVersion: '' while the switch is off.
+        $part = ':xg1';
+        $rx = $this->createMock(\OCA\Pulse\Service\ReactionService::class);
+        $rx->method('screenVersion')->willReturnCallback(function () use (&$part): string {
+            return $part;
+        });
+        (new ReflectionProperty(StateService::class, 'reactions'))->setValue($this->service, $rx);
+
+        foreach ([7, 0] as $active) {
+            $part = ':xg1';
+            $phone = $this->version(active: $active);
+            $screen = $this->version(active: $active, presence: true);
+            $part = ':xg2';
+            $this->assertSame($phone, $this->version(active: $active), 'a reaction never makes the phones poll again');
+            $this->assertNotSame($screen, $this->version(active: $active, presence: true), 'the projector sees a new reaction');
+            $part = '';
+            $off = $this->version(active: $active, presence: true);
+            $this->assertSame($off, $this->version(active: $active, presence: true), 'switched off: reactions leave it alone');
+            $this->assertSame($phone, $this->version(active: $active));
+        }
+    }
+
     private function version(int $active = 7, bool $presence = false, bool $revealAtEnd = false, bool $practice = false): string {
         $room = new Room();
         $room->setId(1);

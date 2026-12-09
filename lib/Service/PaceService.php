@@ -85,7 +85,7 @@ class PaceService {
     public const JOIN_LIMIT = 4 * self::MAX_JOINED;
     public const JOIN_PERIOD = 600;
     /**
-     * NEW players per IP and self-paced room in JOIN_PERIOD
+     * NEW players per IP and quiz room in JOIN_PERIOD
      * (VoteService::countNewPlayer) — the default of
      * Limits::NEW_PLAYERS_PER_ADDRESS. As many as the 120 join requests the
      * old flood guard allowed, so no class behind one NAT address that could
@@ -197,14 +197,66 @@ class PaceService {
      * Is the person through? They reached the last question and either left
      * it (tapped "I’m done"), answered it, or the window is closed. So whoever
      * gave the last answer but did not tap "I’m done" any more is
-     * finished. ONE definition for phone, projector, progress and CSV.
+     * finished. Slides behind the last question change nothing about that.
+     * ONE definition for phone, projector, progress and CSV.
      *
-     * @param int $n questions in the frozen order
-     * @param ?Progress $last the person's row with the highest seq
+     * @param ?Progress $lastQuestion the person's row of the last question (lastQuestionRow), null = not reached
      */
-    public static function isFinished(int $n, ?Progress $last, bool $answeredLast, string $state): bool {
-        return $last !== null && $last->getSeq() === $n - 1
-            && ($last->getLeftAt() > 0 || $answeredLast || $state !== self::STATE_OPEN);
+    public static function isFinished(?Progress $lastQuestion, bool $answeredLast, string $state): bool {
+        return $lastQuestion !== null
+            && ($lastQuestion->getLeftAt() > 0 || $answeredLast || $state !== self::STATE_OPEN);
+    }
+
+    /**
+     * A person's row of the last question of the frozen order, null if they
+     * have not reached it (or the order is empty).
+     *
+     * @param Progress[] $rows rows of ONE person
+     * @param list<int> $order order()
+     */
+    public static function lastQuestionRow(array $rows, array $order): ?Progress {
+        if ($order === []) {
+            return null;
+        }
+        $lastId = $order[count($order) - 1];
+        foreach ($rows as $row) {
+            if ($row->getPollId() === $lastId) {
+                return $row;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * "Question k of n" for a row: a question counts by its place among the
+     * questions, a slide by the question that follows it (the person is on
+     * their way there), at most n. 0 without a row.
+     *
+     * @param list<array{pollId:int, slide:bool}> $entries entries()
+     */
+    public static function questionNumber(?Progress $row, array $entries): int {
+        if ($row === null) {
+            return 0;
+        }
+        $seq = $row->getSeq();
+        if ($entries === []) {
+            return $seq + 1; // defensive: no order at all
+        }
+        $before = 0;
+        $n = 0;
+        foreach ($entries as $i => $e) {
+            if ($e['slide']) {
+                continue;
+            }
+            $n++;
+            if ($i === $seq) {
+                return $n;
+            }
+            if ($i < $seq) {
+                $before++;
+            }
+        }
+        return max(1, min($n, $before + 1));
     }
 
     /**
@@ -247,6 +299,26 @@ class PaceService {
      * @return list<int> poll IDs; [] in the draft
      */
     public static function order(Room $room): array {
+        $ids = [];
+        foreach (self::entries($room) as $e) {
+            if (!$e['slide']) {
+                $ids[] = $e['pollId'];
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * Every entry of the frozen order, questions and slides, in deck order.
+     * deck_order stores a slide as its negative poll ID ([12,-14,13]), so
+     * order() — and with it every count, result and export — keeps seeing the
+     * questions only; rooms opened before slides ran at their own pace hold
+     * positive IDs only. Garbage is dropped as in order(); an ID that comes
+     * twice counts once, at its first place.
+     *
+     * @return list<array{pollId:int, slide:bool}> [] in the draft
+     */
+    public static function entries(Room $room): array {
         $raw = $room->getDeckOrder();
         if ($raw === null || $raw === '') {
             return [];
@@ -255,31 +327,40 @@ class PaceService {
         if (!is_array($list)) {
             return [];
         }
-        $ids = [];
+        $seen = [];
+        $out = [];
         foreach ($list as $v) {
-            if (is_int($v) || (is_string($v) && preg_match('/^\d+$/', $v) === 1)) {
+            if (is_int($v)) {
+                $slide = $v < 0;
+                $id = abs($v);
+            } elseif (is_string($v) && preg_match('/^\d+$/', $v) === 1) {
+                $slide = false;
                 $id = (int)$v;
-                if ($id > 0 && !isset($ids[$id])) {
-                    $ids[$id] = true;
-                }
+            } else {
+                continue;
+            }
+            if ($id > 0 && !isset($seen[$id])) {
+                $seen[$id] = true;
+                $out[] = ['pollId' => $id, 'slide' => $slide];
             }
         }
-        return array_keys($ids);
+        return $out;
     }
 
     /**
-     * Successor of $after in the frozen order. $after = 0 ->
-     * first question. Unknown $after or last question -> null.
+     * Successor of $after in the frozen order, slides included. $after = 0 ->
+     * first entry. Unknown $after or last entry -> null.
      *
      * $existing (poll IDs that still exist): missing entries are
      * skipped. Pure defence — since the deck is locked from opening on,
-     * this should never kick in. seq stays the index in the FULL order.
+     * this should never kick in. seq stays the index in the FULL order
+     * (entries(), slides included).
      *
      * @param ?list<int> $existing null = do not filter
      * @return ?array{pollId:int, seq:int}
      */
     public static function nextAfter(Room $room, int $after, ?array $existing = null): ?array {
-        $order = self::order($room);
+        $order = array_map(static fn (array $e): int => $e['pollId'], self::entries($room));
         $start = 0;
         if ($after !== 0) {
             $idx = array_search($after, $order, true);
@@ -439,8 +520,10 @@ class PaceService {
             if (self::deriveState($r, $now) !== self::STATE_DRAFT) {
                 throw new ConflictException($this->l10n->t('The quiz has already been opened. Reset the room to start over.'));
             }
+            // Slides join the frozen order as negative IDs: the phone shows
+            // them as a card on the way, order() keeps counting questions only.
             $deck = $this->pollMapper->findByRoom($r->getId());
-            if ($deck === []) {
+            if (array_filter($deck, static fn (Poll $p): bool => !$p->isSlide()) === []) {
                 throw new \InvalidArgumentException($this->l10n->t('Add at least one question first.'));
             }
             $this->assertDeadline($closesAt, $now);
@@ -453,7 +536,7 @@ class PaceService {
                 // Practice run: verdict always immediate, otherwise you see nothing while testing.
                 $feedback = self::FEEDBACK_EACH;
             }
-            $order = json_encode(array_map(static fn (Poll $p): int => $p->getId(), $deck));
+            $order = json_encode(array_map(static fn (Poll $p): int => $p->isSlide() ? -$p->getId() : $p->getId(), $deck));
             // Belt and braces on top of the lock: only from the draft of a self room.
             if (!$this->roomMapper->openIfDraft($r->getId(), $order, $now, $closesAt, $timed, $feedback)) {
                 throw new ConflictException($this->l10n->t('The quiz has already been opened. Reset the room to start over.'));
@@ -832,7 +915,7 @@ class PaceService {
      */
     private function previewLocked(Room $room, Poll $poll, Progress $open, #[\SensitiveParameter] string $voterToken, int $now): bool {
         $limit = $poll->getTimeLimit();
-        if (!$room->getTimed() || $limit <= 0 || $now - $open->getStartedAt() > $limit) {
+        if ($poll->isSlide() || !$room->getTimed() || $limit <= 0 || $now - $open->getStartedAt() > $limit) {
             return false;
         }
         try {

@@ -51,8 +51,13 @@ class PollImageService {
     public const MAX_BYTES = 5 * 1024 * 1024;
     /** Longest edge after downscaling — enough for any projector. */
     private const MAX_EDGE = 1600;
-    /** Guard against "decompression bombs": pixels before downscaling. */
-    private const MAX_PIXELS = 50_000_000;
+    /**
+     * Guard against "decompression bombs": pixels before downscaling. GD
+     * holds 4 bytes per pixel and a second copy while scaling: 25 MP (a
+     * 24 MP camera photo fits) take about 100 MB, 50 MP took 200 MB from a
+     * 5 MB PNG.
+     */
+    public const MAX_PIXELS = 25_000_000;
     private const FOLDER = 'polls';
 
     private const ACCEPTED = [
@@ -106,6 +111,25 @@ class PollImageService {
         $raw = file_get_contents($path);
         if ($raw === false || $raw === '') {
             throw new \InvalidArgumentException($this->l10n->t('No image received.'));
+        }
+        return $this->storeBytes($poll, $raw);
+    }
+
+    /**
+     * The checks and the storing of store() for image bytes that did not
+     * come as an upload (the images of an imported deck file): the same
+     * size cap, type from the content, pixel cap, re-encoding, budget and
+     * compare-and-set.
+     *
+     * @throws \InvalidArgumentException for a broken/too large image or a used-up budget
+     * @throws ConflictException         another upload replaced the image meanwhile
+     */
+    public function storeBytes(Poll $poll, string $raw): Poll {
+        if ($raw === '') {
+            throw new \InvalidArgumentException($this->l10n->t('No image received.'));
+        }
+        if (strlen($raw) > self::MAX_BYTES) {
+            throw new \InvalidArgumentException($this->l10n->t('Please upload an image of up to 5 MB.'));
         }
         // Do not trust the client's Content-Type — ask the file itself.
         $info = @getimagesizefromstring($raw);

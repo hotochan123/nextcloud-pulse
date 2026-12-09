@@ -127,7 +127,7 @@ test('smallest = the smallest size of every kind on top, for those cases only, o
 		}
 		for (const id of ids.filter((x) => !['S1.1', 'S1.5'].includes(x))) assert.deepEqual(p.projector.get(id), q.projector.get(id), `${id} unchanged`)
 	}
-	assert.deepEqual(CASES.filter((c) => c.sizes === 'smallest').map((c) => c.id).sort(), ['S1.1', 'S1.5'])
+	assert.deepEqual(CASES.filter((c) => c.sizes === 'smallest').map((c) => c.id).sort(), ['S1.1', 'S1.5', 'S8.7'])
 })
 
 console.log(`\n==== stress-sweep: ${passed} ok / ${failures.length} failed ====`)

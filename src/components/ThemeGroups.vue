@@ -34,12 +34,13 @@
 			</p>
 			<button v-if="themes.length || groups.shown"
 				type="button"
-				class="pulse-btn is-sm thg-btn thg-show"
-				:class="groups.shown ? 'is-secondary' : 'is-primary'"
+				class="pulse-btn is-sm is-secondary thg-btn thg-show"
 				:disabled="busy"
 				@click="$emit('group', groups.shown ? 'hide' : 'show')">
 				{{ groups.shown ? t('pulse', 'Back to answers') : t('pulse', 'Show themes on projector') }}
 			</button>
+			<!-- the desk puts "Mind map to Knorke" here (KnorkeExport, mode mindmap) -->
+			<slot />
 		</template>
 	</section>
 </template>

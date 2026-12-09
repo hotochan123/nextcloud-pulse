@@ -4,19 +4,18 @@
 -->
 <template>
 	<div class="pseg"
-		:class="{ 'is-disabled': disabled }"
+		:class="{ 'is-disabled': disabled, 'pseg--grade': variant === 'grade' }"
 		role="radiogroup"
 		:aria-label="label || undefined"
 		:aria-disabled="disabled ? 'true' : undefined"
 		@keydown="onKey">
 		<button v-for="(opt, i) in options"
 			:key="String(opt.value)"
-			ref="items"
 			type="button"
 			role="radio"
-			:aria-checked="value === opt.value ? 'true' : 'false'"
+			:aria-checked="modelValue === opt.value ? 'true' : 'false'"
 			:tabindex="tabIndexFor(opt, i)"
-			:class="['pseg-item', { 'is-active': value === opt.value }]"
+			:class="['pseg-item', opt.tone ? 'is-' + opt.tone : '', { 'is-active': modelValue === opt.value }]"
 			:disabled="disabled"
 			@click="select(opt.value)">
 			<PulseIcon v-if="opt.icon" :name="opt.icon" size="1.1em" />
@@ -28,8 +27,13 @@
 <script>
 /*
  * PulseSegmented — segmented control for mode/type choice (design notes §4.5, not in the public repository).
- * v-model (Vue2: prop `value` + event `input`).
- * options: [{ value, label, icon? }].
+ * v-model (prop `modelValue` + event `update:modelValue`).
+ * options: [{ value, label, icon?, tone? }].
+ * variant 'grade' (D4): the grading choice Correct/Wrong of a free-text answer.
+ *   The active side is NOT filled (the desk has one filled button, its main
+ *   action): the background stays, border and text take the option's tone
+ *   ('ok' = success, 'no' = error); icon and word carry the state, never the
+ *   colour alone. No option is active while an answer is not graded yet.
  * disabled: the whole group is fixed (e.g. the feedback choice in a practice run) —
  *   buttons disabled, no arrow-key selection, visibly dimmed; the choice
  *   stays readable.
@@ -47,22 +51,24 @@ import PulseIcon from './PulseIcon.vue'
 export default {
 	name: 'PulseSegmented',
 	components: { PulseIcon },
+	emits: ['update:modelValue'],
 	props: {
-		value: { type: [String, Number, Boolean], default: null },
+		modelValue: { type: [String, Number, Boolean], default: null },
 		options: { type: Array, required: true },
 		label: { type: String, default: '' },
 		disabled: { type: Boolean, default: false },
+		variant: { type: String, default: '' },
 	},
 	methods: {
 		select(v) {
 			if (this.disabled) return
-			if (v !== this.value) this.$emit('input', v)
+			if (v !== this.modelValue) this.$emit('update:modelValue', v)
 		},
 		// Radio group: exactly ONE segment is in the tab order (§9.5). Without that
 		// you would have to tab through every segment to get past it.
 		tabIndexFor(opt, i) {
-			const active = this.options.findIndex((o) => o.value === this.value)
-			return (active < 0 ? i === 0 : opt.value === this.value) ? 0 : -1
+			const active = this.options.findIndex((o) => o.value === this.modelValue)
+			return (active < 0 ? i === 0 : opt.value === this.modelValue) ? 0 : -1
 		},
 		// Arrow keys change the choice and take the focus along — that is how
 		// a radio group behaves, and the choice can be reached without a mouse.
@@ -70,11 +76,12 @@ export default {
 			const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
 			if (this.disabled || !step || !this.options.length) return
 			e.preventDefault()
-			const at = this.options.findIndex((o) => o.value === this.value)
+			const at = this.options.findIndex((o) => o.value === this.modelValue)
 			const next = ((at < 0 ? 0 : at + step) + this.options.length) % this.options.length
 			this.select(this.options[next].value)
 			this.$nextTick(() => {
-				const el = (this.$refs.items || [])[next]
+				// in document order (refs in a v-for keep none)
+				const el = this.$el.querySelectorAll('.pseg-item')[next]
 				if (el) el.focus()
 			})
 		},
@@ -138,6 +145,21 @@ export default {
 	background: var(--pulse-primary);
 	border-color: var(--pulse-primary);
 	color: var(--pulse-on-primary);
+}
+
+/* Grading choice (D4): compact, unfilled, the tone on border and text. */
+.pseg--grade { flex-wrap: nowrap; gap: 4px; padding: 0; border: 0; background: transparent; }
+.pseg--grade .pseg-item { min-height: 40px; padding: 0 10px; border-width: 2px; background: var(--pulse-bg); white-space: nowrap; }
+.pseg--grade .pseg-item.is-active { box-shadow: none; background: var(--pulse-bg); }
+.pseg--grade .pseg-item.is-ok.is-active { border-color: var(--pulse-success); color: var(--pulse-success); }
+.pseg--grade .pseg-item.is-no.is-active { border-color: var(--pulse-error); color: var(--pulse-error); }
+.pseg--grade .pseg-item:disabled { opacity: .55; cursor: default; }
+@media (max-width: 759px) { .pseg--grade .pseg-item { min-height: 44px; } }
+/* Touch at any width (tablet landscape is wider than 759 px): finger-sized
+   targets with room between Correct and Wrong. */
+@media (pointer: coarse) {
+	.pseg--grade { gap: 8px; }
+	.pseg--grade .pseg-item { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

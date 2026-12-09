@@ -27,7 +27,7 @@
 				<section class="pod-group">
 					<!-- When extending, the title already asks this question. -->
 					<h3 v-if="!extend" class="pod-label">{{ t('pulse', 'When does the quiz end?') }}</h3>
-					<PulseSegmented :value="end" :options="endOptions" :label="t('pulse', 'When does the quiz end?')" @input="setEnd" />
+					<PulseSegmented :model-value="end" :options="endOptions" :label="t('pulse', 'When does the quiz end?')" @update:model-value="setEnd" />
 					<div v-if="end === 'deadline'" class="pod-deadline">
 						<label class="pod-sublabel" for="pace-open-deadline">{{ t('pulse', 'Deadline') }}</label>
 						<!-- A preset only fills the field — the field stays the source of truth. -->
@@ -77,7 +77,7 @@
 
 					<section class="pod-group">
 						<h3 class="pod-label">{{ t('pulse', 'When do people see if they’re right?') }}</h3>
-						<PulseSegmented :value="practice ? 'each' : feedback" :options="feedbackOptions" :disabled="practice" :label="t('pulse', 'When do people see if they’re right?')" @input="feedback = $event" />
+						<PulseSegmented :model-value="practice ? 'each' : feedback" :options="feedbackOptions" :disabled="practice" :label="t('pulse', 'When do people see if they’re right?')" @update:model-value="feedback = $event" />
 						<p v-if="practice" class="pod-help">{{ t('pulse', 'Practice run: always after each question.') }}</p>
 						<p v-else class="pod-help">{{ feedback === 'each' ? t('pulse', 'Participants see right or wrong after every answer.') : t('pulse', 'Participants only see that their answer was saved. Results come when you release them.') }}</p>
 						<p v-if="end === 'deadline' && feedback === 'each' && !practice" class="pulse-notice is-warn pod-warn">
@@ -143,6 +143,7 @@ import { fmtDeadline, fmtDuration } from '../util/format.js'
 import { DEADLINE_MIN, deadlineInRange, deadlineInputRange, toLocalInput, fromLocalInput, defaultDeadline, deadlinePresets, stopDeadline, windowState } from '../util/pace.js'
 import PulseIcon from './ui/PulseIcon.vue'
 import PulseSegmented from './ui/PulseSegmented.vue'
+import { refocus, wrapTab } from '../util/focus.js'
 
 const serverNow = (skew) => Math.floor(Date.now() / 1000) + (Number(skew) || 0)
 
@@ -168,6 +169,7 @@ function extendStart(win, now) {
 
 export default {
 	name: 'PaceOpenDialog',
+	emits: ['end-practice', 'cancel', 'done', 'conflict'],
 	components: { PulseIcon, PulseSegmented },
 	props: {
 		room: { type: Object, required: true },
@@ -274,11 +276,10 @@ export default {
 			;(first || this.$refs.dialog).focus()
 		})
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		clearInterval(this.tick)
 		document.removeEventListener('keydown', this.onDocKey)
-		const el = this.returnFocus
-		if (el && el.isConnected && typeof el.focus === 'function') el.focus()
+		refocus(this.returnFocus)
 	},
 	methods: {
 		t,
@@ -335,16 +336,7 @@ export default {
 			if (e.key !== 'Tab') return
 			const els = Array.from(this.$refs.dialog.querySelectorAll('button, input, [tabindex="0"]'))
 				.filter((el) => !el.disabled && el.getAttribute('tabindex') !== '-1' && el.offsetParent !== null)
-			if (!els.length) return
-			const first = els[0]
-			const last = els[els.length - 1]
-			if (e.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.dialog)) {
-				e.preventDefault()
-				last.focus()
-			} else if (!e.shiftKey && document.activeElement === last) {
-				e.preventDefault()
-				first.focus()
-			}
+			wrapTab(e, this.$refs.dialog, els)
 		},
 	},
 }

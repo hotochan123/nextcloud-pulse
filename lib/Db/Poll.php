@@ -38,10 +38,17 @@ use OCP\AppFramework\Db\Entity;
  * @method void setStartedAt(int $startedAt)
  * @method int getCreatedAt()
  * @method void setCreatedAt(int $createdAt)
+ * @method int getVersion()
+ * @method void setVersion(int $version)
+ * @method ?string getUpdatedBy()
+ * @method void setUpdatedBy(?string $updatedBy)
+ * @method int getUpdatedAt()
+ * @method void setUpdatedAt(int $updatedAt)
  */
 class Poll extends Entity implements \JsonSerializable {
     protected $roomId = 0;
     // Poll: 'choice' | 'words' | 'scale' · Quiz: 'choice' | 'truefalse' | 'multi' | 'number' | 'text'
+    // Both: 'rank' | 'match' | 'slide' (no answers: heading in `question`, text in the options JSON)
     protected $type = '';
     protected $question = '';
     protected $options = '[]';  // JSON: [{"id":"AB12","label":"…"}]
@@ -53,6 +60,7 @@ class Poll extends Entity implements \JsonSerializable {
     //  multi   -> {"correct":["id1","id2"]}
     //  number  -> {"target":1969,"tolerance":2}
     //  text    -> {"accepted":["paris"],"rejected":["berlin"]}  (grows through moderator grading)
+    //  multi, rank, match may add "partial":true (quiz switch "Partial credit", hasPartialCredit())
     protected $answerKey = null;
     // Quiz: why the correct answer is correct (plain text, NULL = none). Like the
     // solution it reaches participants only with the reveal — never via jsonSerialize().
@@ -62,6 +70,13 @@ class Poll extends Entity implements \JsonSerializable {
     protected $timeLimit = 0;      // quiz: seconds (0 = no limit)
     protected $startedAt = 0;      // quiz: when it was made active (Unix time)
     protected $createdAt = 0;
+    // Edit stamp (DeckService::updatePoll): counts every saved edit of the
+    // question's content, so a composer that loaded an older one gets a 409
+    // instead of overwriting someone else's edit. Who and when saved last go
+    // to owner and colleague views only, never to the public pages.
+    protected $version = 0;
+    protected $updatedBy = null;   // account id; NULL = unknown or deleted account
+    protected $updatedAt = 0;
 
     public function __construct() {
         $this->addType('roomId', 'integer');
@@ -70,6 +85,8 @@ class Poll extends Entity implements \JsonSerializable {
         $this->addType('timeLimit', 'integer');
         $this->addType('startedAt', 'integer');
         $this->addType('createdAt', 'integer');
+        $this->addType('version', 'integer');
+        $this->addType('updatedAt', 'integer');
         // Every INSERT carries `options`. The migration declares it TEXT NOT NULL
         // DEFAULT '[]', but Doctrine drops defaults of TEXT columns on MySQL
         // (MariaDB, PostgreSQL and SQLite keep it). The generic setter skips a
@@ -117,6 +134,19 @@ class Poll extends Entity implements \JsonSerializable {
         // the key through here, so hidden answer texts cannot leak with it.
         unset($decoded[self::MOD_KEY]);
         return $decoded;
+    }
+
+    /** Question types whose quiz answer can earn partial credit. */
+    public const PARTIAL_TYPES = ['multi', 'rank', 'match'];
+
+    /**
+     * Quiz switch "Partial credit": a partly right answer earns its share of the
+     * points. Stored as "partial": true in the answer key, so it reaches
+     * participants only with the solution at the reveal.
+     */
+    public function hasPartialCredit(): bool {
+        return in_array($this->getType(), self::PARTIAL_TYPES, true)
+            && ($this->getAnswerKeyArray()['partial'] ?? false) === true;
     }
 
     /** Sub-key of answer_key that holds the moderation state (ModerationService). */
@@ -200,6 +230,20 @@ class Poll extends Entity implements \JsonSerializable {
         return ['items' => $clean($d['items'] ?? []), 'targets' => $clean($d['targets'] ?? [])];
     }
 
+    /** A slide shows content between questions and takes no answers. */
+    public function isSlide(): bool {
+        return $this->getType() === 'slide';
+    }
+
+    /** The text of a slide (options JSON {"text": …}); '' for other types. */
+    public function getSlideText(): string {
+        if (!$this->isSlide()) {
+            return '';
+        }
+        $d = json_decode($this->getOptions(), true);
+        return is_array($d) && is_string($d['text'] ?? null) ? $d['text'] : '';
+    }
+
     /** Scale config (only for type 'scale'); also lives in the options JSON.
      *  mode 'single' (1..X, histogram) or 'spectrum' (0..X per aspect, radar). */
     public function getScaleConfig(): array {
@@ -274,9 +318,10 @@ class Poll extends Entity implements \JsonSerializable {
             'question' => $this->getQuestion(),
             // Scale and matching use the options JSON differently from an
             // option list — they come out through their own field.
-            'options' => ($isScale || $isMatch) ? [] : $this->getOptionsArray(),
+            'options' => ($isScale || $isMatch || $this->isSlide()) ? [] : $this->getOptionsArray(),
             'scale' => $isScale ? $this->getScaleConfig() : null,
             'match' => $isMatch ? $this->getMatchConfig() : null,
+            'slide' => $this->isSlide() ? ['text' => $this->getSlideText()] : null,
             'maxWords' => $this->getMaxWords(),
             // Only the file name (= cache buster); the client builds the URL.
             'image' => $this->imageOrEmpty(),

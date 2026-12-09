@@ -17,6 +17,7 @@ use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IL10N;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
@@ -24,7 +25,8 @@ use ReflectionProperty;
 /**
  * Setting the cursor (DeckService::setCurrent) and the start time.
  *
- * Quiz: every jump to a question restarts the timer and opens it.
+ * Quiz: a jump to a question restarts the timer and opens it — unless the
+ * audience has had its solution; then it stays revealed.
  * Poll: no timer — but the FIRST jump records "was shown", so that
  * the public overall results can leave out questions that were never shown
  * (StateService::wasShown). Later jumps leave the timestamp alone.
@@ -92,14 +94,95 @@ class DeckSetCurrentTest extends TestCase {
         $this->assertSame('locked', $this->poll->getStatus(), 'a poll does not open a locked question');
     }
 
-    public function testQuizRestartsTimerEveryTimeAndOpens(): void {
-        $this->given('locked', 1234);
+    public function testQuizRestartsTimerAndOpensAQuestionNotYetRevealed(): void {
+        $this->given('active', 1234);
         $this->polls->expects($this->once())->method('update')->willReturnArgument(0);
 
         $this->service->setCurrent($this->room('quiz'), 7);
 
         $this->assertSame(5000, $this->poll->getStartedAt());
         $this->assertSame('active', $this->poll->getStatus());
+    }
+
+    // ── A revealed question stays revealed (security audit 2026-12, L5) ────
+
+    public function testQuizKeepsARevealedQuestionRevealed(): void {
+        // "Open again" or a step back used to restart it: whoever had not
+        // answered got full points for the solution every phone had seen.
+        $this->given('locked', 1234);
+        $this->polls->method('findByRoom')->willReturn([$this->poll, $this->other('locked')]);
+        $this->polls->expects($this->never())->method('update');
+        $this->polls->expects($this->never())->method('unmarkEnded');
+
+        $room = $this->room('quiz');
+        $this->service->setCurrent($room, 7);
+
+        $this->assertSame('locked', $this->poll->getStatus());
+        $this->assertSame(1234, $this->poll->getStartedAt());
+        $this->assertSame(7, $room->getActivePollId(), 'the cursor still moves: it is shown');
+    }
+
+    public static function revealAtEnd(): array {
+        return ['reveal after each question' => [false], 'reveal at the end' => [true]];
+    }
+
+    #[DataProvider('revealAtEnd')]
+    public function testAJumpAfterTheEndStartsANewRun(bool $revealAtEnd): void {
+        // Final standings shown (a question 'ended'): the moderator runs the
+        // quiz again on purpose. The question opens, the old end is over.
+        $this->given('locked', 1234);
+        $this->polls->method('findByRoom')->willReturn([$this->poll, $this->other('ended')]);
+        $this->polls->expects($this->once())->method('update')->willReturnArgument(0);
+        $this->polls->expects($this->once())->method('unmarkEnded')->with(1, 7);
+
+        $this->service->setCurrent($this->room('quiz', revealAtEnd: $revealAtEnd), 7);
+
+        $this->assertSame('active', $this->poll->getStatus());
+        $this->assertSame(5000, $this->poll->getStartedAt());
+    }
+
+    public function testAJumpToTheFinalQuestionAfterTheEndStartsANewRun(): void {
+        $this->given('ended', 1234);
+        $this->polls->method('findByRoom')->willReturn([$this->poll, $this->other('locked')]);
+        $this->polls->expects($this->once())->method('update')->willReturnArgument(0);
+
+        $this->service->setCurrent($this->room('quiz'), 7);
+
+        $this->assertSame('active', $this->poll->getStatus());
+    }
+
+    public function testPracticeRunAlwaysOpensTheQuestion(): void {
+        // No points, no leaderboard; the practice run ends in the lobby, so a
+        // new practice run starts from there with revealed questions.
+        $this->given('locked', 1234);
+        $this->polls->method('findByRoom')->willReturn([$this->poll, $this->other('locked')]);
+        $this->polls->expects($this->once())->method('update')->willReturnArgument(0);
+
+        $room = $this->room('quiz');
+        $room->setPractice(true);
+        $this->service->setCurrent($room, 7);
+
+        $this->assertSame('active', $this->poll->getStatus());
+    }
+
+    public function testRevealAtEndRestartsAQuestionBeforeTheEnd(): void {
+        // 'locked' only means "time is up" there; nobody has seen a solution yet.
+        $this->given('locked', 1234);
+        $this->polls->method('findByRoom')->willReturn([$this->poll, $this->other('locked')]);
+        $this->polls->expects($this->once())->method('update')->willReturnArgument(0);
+
+        $this->service->setCurrent($this->room('quiz', revealAtEnd: true), 7);
+
+        $this->assertSame('active', $this->poll->getStatus());
+        $this->assertSame(5000, $this->poll->getStartedAt());
+    }
+
+    public function testPollUnlockIsUntouched(): void {
+        // "Open again" in a poll unlocks: no solution, nothing to copy.
+        $this->given('locked', 1234);
+        $this->polls->expects($this->once())->method('setStatus')->with(7, 'active');
+
+        $this->service->unlockPoll($this->room('poll'), 7);
     }
 
     public function testQuizFirstJumpAlsoSetsStartTime(): void {
@@ -126,16 +209,16 @@ class DeckSetCurrentTest extends TestCase {
     // ── A new run clears the old end ───────────────────────────────────────
 
     public function testQuizJumpRevertsOldEnd(): void {
-        // A second run (or a step back after the final standings): every
-        // OTHER 'ended' question becomes 'locked' again — otherwise the quiz would
-        // still count as over and /summary would reveal all answers from question 1 on.
-        $this->given('ended', 1234);
+        // Opening a question skipped before the final standings: every
+        // OTHER 'ended' question becomes 'locked' again — otherwise the quiz
+        // would still count as over.
+        $this->given('active', 0);
         $this->polls->method('update')->willReturnArgument(0);
         $this->polls->expects($this->once())->method('unmarkEnded')->with(1, 7);
 
         $this->service->setCurrent($this->room('quiz'), 7);
 
-        $this->assertSame('active', $this->poll->getStatus(), 'the target question itself runs again');
+        $this->assertSame('active', $this->poll->getStatus(), 'the target question itself runs');
     }
 
     public function testQuizRevertsEndOnlyAfterOpening(): void {
@@ -202,10 +285,19 @@ class DeckSetCurrentTest extends TestCase {
         $this->poll->setStartedAt($startedAt);
     }
 
-    private function room(string $mode): Room {
+    private function room(string $mode, bool $revealAtEnd = false): Room {
         $room = new Room();
         $room->setId(1);
         $room->setMode($mode);
+        $room->setRevealAtEnd($revealAtEnd);
         return $room;
+    }
+
+    private function other(string $status): Poll {
+        $poll = new Poll();
+        $poll->setId(8);
+        $poll->setRoomId(1);
+        $poll->setStatus($status);
+        return $poll;
     }
 }

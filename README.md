@@ -53,6 +53,11 @@ Architecture, data model, tests and releases:
 - **Presenting:** decks of several questions, an image per question, a
   projector view, practice runs, and a PowerPoint add-in that puts the
   projector view on a slide.
+- **Audience Q&A:** participants send questions from their phones, the
+  moderator releases them, the room upvotes them, and the moderator puts one
+  on the projector.
+- **Live reactions:** six reaction buttons on the phones, rising briefly at
+  the edge of the projector and counted on the desk.
 - **Filter before the projector:** hide any free-text or word-cloud answer
   with one tap; optionally the AI set up in your Nextcloud checks new answers
   first.
@@ -69,8 +74,12 @@ Architecture, data model, tests and releases:
   weaker results. The prompts keep being improved.
 - **Results:** a summary with CSV export, downloaded or saved into your
   Nextcloud files.
+- **Deck files:** export a deck with its answers, images and settings as one
+  `.pulse` file and import it as a new room or into a deck, with a preview;
+  also imports spreadsheets (CSV, XLSX, Kahoot's template) and GIFT files.
 - **Tidy by itself:** rooms nobody has used for 30 days are deleted
-  automatically.
+  automatically; participants alone keep a room only within 180 days of its
+  owner's last use.
 - **Languages:** English and German.
 
 ## Requirements
@@ -138,9 +147,9 @@ agents:
 - the documentation, including this README, and the translations.
 
 **Tool and models.** The agents run in Anthropic's Claude Code. The private
-development history up to this release has 152 commits (merges not
-counted), from 29 September 2026 to 8 November 2026. Each commit written by an agent carries a
-`Co-Authored-By` trailer naming the model: Claude Opus 5.5 (150 commits). 2 commits without such a trailer came from people by hand (contributions through the public repository). Before this repository, Pulse was developed in an earlier private repository: 87 commits from 16 July to 29 September 2026, with Claude Opus 4.8 (37), Claude Opus 5 (44) and Claude Opus 5.5 (6).
+development history up to this release has 288 commits (merges not
+counted), from 29 September 2026 to 9 December 2026. Each commit written by an agent carries a
+`Co-Authored-By` trailer naming the model: Claude Opus 5.5 (281 commits). 7 commits without such a trailer came from people by hand (contributions through the public repository). Before this repository, Pulse was developed in an earlier private repository: 87 commits from 16 July to 29 September 2026, with Claude Opus 4.8 (37), Claude Opus 5 (44) and Claude Opus 5.5 (6).
 
 **How a change is made.** The maintainer decides what goes in, in question
 rounds with an agent. Each change then runs as one job of an automated

@@ -169,6 +169,19 @@ class SelfVoteTest extends TestCase {
         $this->assertRejected('This question is closed.', fn () => $this->vote('BB', pollId: 12));
     }
 
+    public function testASlideOnTheWayTakesNoAnswer(): void {
+        $slide = new Poll();
+        $slide->setId(14);
+        $slide->setRoomId(5);
+        $slide->setType('slide');
+        $slide->setQuestion('Pause');
+        $this->polls[14] = $slide;
+        $this->open = $this->row(14, self::NOW - 5);
+
+        $this->assertRejected('This slide takes no answers.', fn () => $this->vote('AA', pollId: 14));
+        $this->assertNull($this->inserted, 'no vote, so no points and no time');
+    }
+
     public function testTimeRunsFromThePersonalStart(): void {
         // poll.startedAt is meaningless in self-paced mode (moderated, the time would long be up).
         $this->polls[11]->setStartedAt(self::NOW - 1000);

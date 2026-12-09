@@ -89,9 +89,10 @@ export async function histtap(world) {
 	await until(() => zdesk.locator('.mod-live').isVisible(), 'zoomed desk live view')
 	await closeJoinPanel(zdesk)
 	await until(() => zdesk.locator(D + ' .hist').first().isVisible(), 'zoomed desk shows the histogram')
-	// a narrow window at 200 % (a desk in a split screen): the preview's columns get too narrow for the counts
-	await zdesk.setViewportSize({ width: 320, height: 384 })
-	await until(async () => (await zdesk.locator(D + ' .hist--nocnt').count()) > 0, 'desk 320 px at 200 %: the counts are left out', 5000)
+	// a narrow window at 200 % (a desk in a split screen): the desk's columns get too narrow for the counts. The
+	// work area has no panel frame of its own any more, so 320 px still fit them; 260 px do not.
+	await zdesk.setViewportSize({ width: 260, height: 384 })
+	await until(async () => (await zdesk.locator(D + ' .hist--nocnt').count()) > 0, 'desk 260 px at 200 %: the counts are left out', 5000)
 	await zdesk.locator(D + ' .hist .hist-col').nth(10).scrollIntoViewIfNeeded()
 	const want = await zdesk.locator(D + ' .hist .hist-col').nth(10).getAttribute('aria-label')
 	await zdesk.locator(D + ' .hist .hist-col').nth(10).click()

@@ -11,8 +11,9 @@
  *
  * With altLabel there is a third outcome: the promise then resolves to 'alt'.
  */
-import Vue from 'vue'
+import { createApp } from 'vue'
 import PulseConfirm from '../components/ui/PulseConfirm.vue'
+import { t, n } from './l10n.js'
 
 /**
  * @param {object} [options] title, text, confirmLabel, cancelLabel, danger, altLabel
@@ -28,22 +29,20 @@ export function pulseConfirm(options = {}) {
 		const finish = (result) => {
 			if (settled) return
 			settled = true
-			// $mount replaced `mount` with vm.$el -> take vm.$el out of the DOM.
-			const el = vm.$el
-			vm.$destroy()
-			if (el && el.parentNode) el.parentNode.removeChild(el)
+			app.unmount()
+			mount.remove()
 			resolve(result)
 		}
 
-		const vm = new Vue({
-			render: (h) => h(PulseConfirm, {
-				props: { ...options },
-				on: {
-					confirm: () => finish(true),
-					cancel: () => finish(false),
-					alt: () => finish('alt'),
-				},
-			}),
-		}).$mount(mount)
+		// A separate app: the global t/n of the page's app do not reach it.
+		const app = createApp(PulseConfirm, {
+			...options,
+			onConfirm: () => finish(true),
+			onCancel: () => finish(false),
+			onAlt: () => finish('alt'),
+		})
+		app.config.globalProperties.t = t
+		app.config.globalProperties.n = n
+		app.mount(mount)
 	})
 }

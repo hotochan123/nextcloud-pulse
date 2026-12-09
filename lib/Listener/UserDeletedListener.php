@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace OCA\Pulse\Listener;
 
+use OCA\Pulse\Db\PollMapper;
 use OCA\Pulse\Db\RoomMapper;
 use OCA\Pulse\Service\RoomService;
+use OCA\Pulse\Service\ShareService;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
 use OCP\User\Events\UserDeletedEvent;
@@ -41,6 +43,10 @@ class UserDeletedListener implements IEventListener {
         private RoomMapper $roomMapper,
         private RoomService $roomService,
         private LoggerInterface $logger,
+        // shares to the account go with it; null only in tests that do not reach them
+        private ?ShareService $shares = null,
+        // edit stamps of questions in others' decks; null only in tests that do not reach them
+        private ?PollMapper $polls = null,
     ) {
     }
 
@@ -49,6 +55,22 @@ class UserDeletedListener implements IEventListener {
             return;
         }
         $uid = $event->getUid();
+        try {
+            $this->polls?->forgetEditor($uid);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Pulse: could not clear the edit stamps of deleted user {uid}.', [
+                'uid' => $uid,
+                'exception' => $e,
+            ]);
+        }
+        try {
+            $this->shares?->deleteForUser($uid);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Pulse: could not remove the shares to deleted user {uid}.', [
+                'uid' => $uid,
+                'exception' => $e,
+            ]);
+        }
         try {
             $rooms = $this->roomMapper->findByOwner($uid);
         } catch (\Throwable $e) {

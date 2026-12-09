@@ -44,6 +44,7 @@ function storedDiff(c, poll) {
 	if (q.scaleMode === 'single') same('scale labels', [q.minLabel, q.maxLabel], [poll.scale?.minLabel, poll.scale?.maxLabel])
 	if (q.aspects) same('aspects', q.aspects.map((a) => a.label), (poll.scale?.aspects || []).map((a) => a.label))
 	if (q.axisX) same('axes', [q.axisX, q.axisY], [poll.scale?.axisX, poll.scale?.axisY])
+	if (q.type === 'slide') same('slide text', q.text || '', poll.slide?.text)
 	return out
 }
 
@@ -177,6 +178,8 @@ class Faces {
 					await expectScheme(p, '.scr', scheme, what)
 					await expectSplitOrder(p, '.scr', `${what} at ${size.name}`)
 					if (asked) await expectWholeQuestion(p, '.scr', poll.question, `${what} at ${size.name}`)
+					// a slide's text shows whole as well, below the heading or beside the image
+					if (asked && poll.slide?.text) await expectWholeQuestion(p, '.scr', poll.slide.text, `${what} text at ${size.name}`)
 					if (c.uncut) {
 						try {
 							await expectUncut(p, '.scr', c.q.options.map((o) => o.slice(-10)), `${what} at ${size.name}`)

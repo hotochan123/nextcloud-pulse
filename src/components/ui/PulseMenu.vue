@@ -5,17 +5,21 @@
 <template>
 	<div class="pulse-menu" @keydown="onKey">
 		<button ref="trigger"
-			class="pulse-btn is-secondary is-icon"
-			:class="small ? 'is-sm' : ''"
+			class="pulse-btn is-secondary"
+			:class="[small ? 'is-sm' : '', text ? 'pulse-menu-trigger' : 'is-icon']"
 			type="button"
 			aria-haspopup="menu"
 			:aria-expanded="open ? 'true' : 'false'"
-			:title="label"
-			:aria-label="label"
+			:title="text ? null : label"
+			:aria-label="text ? null : label"
 			@click="toggle">
-			<PulseIcon name="more" size="1.2em" />
+			<template v-if="text">
+				<span class="pulse-menu-trigger-txt">{{ text }}</span>
+				<PulseIcon name="down" size="1em" />
+			</template>
+			<PulseIcon v-else name="more" size="1.2em" />
 		</button>
-		<ul v-if="open" ref="list" class="pulse-menu-list" role="menu" :aria-label="label">
+		<ul v-if="open" ref="list" class="pulse-menu-list" :class="{ 'is-start': !!text }" role="menu" :aria-label="label">
 			<li v-for="(item, i) in items" :key="item.key" role="none">
 				<hr v-if="i === firstDanger && i > 0" class="pulse-menu-sep">
 				<button ref="entries"
@@ -23,7 +27,7 @@
 					:class="{ 'is-danger': item.danger, 'is-checkable': item.checked !== undefined, 'has-hint': !!item.hint }"
 					:data-key="item.key"
 					type="button"
-					:role="item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'"
+					:role="item.checked === undefined ? 'menuitem' : (item.radio ? 'menuitemradio' : 'menuitemcheckbox')"
 					:aria-checked="item.checked === undefined ? undefined : (item.checked ? 'true' : 'false')"
 					:disabled="!!item.disabled"
 					tabindex="-1"
@@ -54,6 +58,8 @@
  *   checked set (even false) -> the entry is a TOGGLE: fixed text,
  *   the tick carries the state (R3). Otherwise the label changes with the state,
  *   and nobody knows whether it says what is, or what will happen.
+ *   radio (with checked) -> one of a set (role menuitemradio): picking it
+ *   closes the menu and the focus goes back to the trigger.
  *   danger -> to the end, with a separator before it (R4).
  *   hint -> second line below the label: WHY an entry is currently off
  *   ("Close the quiz first."). Only the icon and label are dimmed then, the
@@ -74,6 +80,9 @@ export default {
 		label: { type: String, default: '' },
 		// Header rows with the small button size (presentation view, deck row).
 		small: { type: Boolean, default: false },
+		// Visible text on the trigger ("Type: Multiple choice ▾") instead of the
+		// ⋯ symbol; the list then opens towards the reading start.
+		text: { type: String, default: '' },
 	},
 	data() {
 		return { open: false }
@@ -84,7 +93,7 @@ export default {
 			return this.items.findIndex((it) => it.danger)
 		},
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		document.removeEventListener('click', this.onDocClick, true)
 	},
 	methods: {
@@ -116,8 +125,8 @@ export default {
 			if (item.disabled) return
 			// Toggles keep the menu open: you rarely set exactly one
 			// setting and want to see the result right away.
-			const stay = item.checked !== undefined
-			if (!stay) this.close()
+			const stay = item.checked !== undefined && !item.radio
+			if (!stay) this.close(!!item.radio)
 			item.act()
 			if (stay) this.$nextTick(() => this.focusKey(item.key))
 		},
@@ -169,6 +178,9 @@ export default {
 	border-radius: var(--pulse-r-el);
 	box-shadow: var(--pulse-shadow-pop);
 }
+.pulse-menu-list.is-start { inset-inline-end: auto; inset-inline-start: 0; }
+.pulse-menu-trigger { max-width: 100%; }
+.pulse-menu-trigger-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pulse-menu-item {
 	display: flex;
 	align-items: center;

@@ -240,6 +240,22 @@ class RoomPaceLifecycleTest extends TestCase {
         $this->service->deleteRoom($room);
     }
 
+    public function testDeleteTakesTheRoomSwitchesAlong(): void {
+        // "AI help", "Reactions on projector" and "Generated nicknames" are owner preferences keyed by the room id.
+        $room = $this->room();
+        $this->rooms->method('delete')->willReturnArgument(0);
+        $deleted = [];
+        $config = $this->createMock(\OCP\IConfig::class);
+        $config->method('deleteUserValue')->willReturnCallback(function (string $uid, string $app, string $key) use (&$deleted): void {
+            $deleted[] = $uid . ':' . $app . ':' . $key;
+        });
+        (new ReflectionProperty(RoomService::class, 'config'))->setValue($this->service, $config);
+
+        $this->service->deleteRoom($room);
+
+        $this->assertSame(['alice:pulse:ai_help.5', 'alice:pulse:reactions_off.5', 'alice:pulse:nicknames.5'], $deleted);
+    }
+
     public function testDeleteRunsInTheOrderThatGuardsAgainstRaces(): void {
         // Room row first (a self-paced join under the room lock finishes first
         // and is then deleted along with it, a later one gets 404), players before
@@ -252,6 +268,24 @@ class RoomPaceLifecycleTest extends TestCase {
 
         $this->assertSame(
             ['begin', 'room', 'presence', 'players', 'findPolls', 'votes', 'poll', 'progress', 'commit', 'image'],
+            $this->tx,
+        );
+    }
+
+    public function testDeleteTakesTheSharesAlongInTheTransaction(): void {
+        // A share outliving its room would point a later room with the same id
+        // (not on every database) at the colleagues of the old one.
+        $this->wireDelete();
+        $shares = $this->createMock(\OCA\Pulse\Db\ShareMapper::class);
+        $shares->expects($this->once())->method('deleteByRoom')->with(5)->willReturnCallback(function (): void {
+            $this->tx[] = 'shares';
+        });
+        (new ReflectionProperty(RoomService::class, 'shareMapper'))->setValue($this->service, $shares);
+
+        $this->service->deleteRoom($this->room());
+
+        $this->assertSame(
+            ['begin', 'room', 'presence', 'players', 'findPolls', 'votes', 'poll', 'progress', 'shares', 'commit', 'image'],
             $this->tx,
         );
     }

@@ -53,8 +53,17 @@ class Limits {
      * quiz, started or not in a self-paced one (VoteService).
      */
     public const PLAYERS_PER_ROOM = 'max_players_per_room';
-    /** New players per address and self-paced room within PaceService::JOIN_PERIOD. */
+    /** New players per address and quiz room within PaceService::JOIN_PERIOD. */
     public const NEW_PLAYERS_PER_ADDRESS = 'max_new_players_per_address';
+    /** Shares (users and groups) of one room (ShareService). */
+    public const SHARES_PER_ROOM = 'max_shares_per_room';
+    /**
+     * AI checks of new audience answers per question and minute while "AI
+     * help" is on (ModerationService). Each is a call to the provider the
+     * admin pays for, triggered by anonymous phones; above it a vote with
+     * unchecked answers is refused (429) instead of going through unchecked.
+     */
+    public const AI_CHECKS_PER_MINUTE = 'max_ai_checks_per_minute';
 
     /** Window of the rate limits in seconds. */
     public const RATE_PERIOD = 60;
@@ -69,6 +78,9 @@ class Limits {
     public const RATE_AI_DRAFT = 'ai_draft';
     public const RATE_AI_SUMMARY = 'ai_summary';
     public const RATE_AI_GRADE = 'ai_grade';
+    public const RATE_AI_GROUP = 'ai_group';
+    public const RATE_SHARE = 'share';
+    public const RATE_IMPORT = 'import';
 
     private const DEFAULTS = [
         self::IMAGE_BYTES_PER_OWNER => 200 * 1024 * 1024,
@@ -79,6 +91,9 @@ class Limits {
         self::QUESTION_LENGTH => 1000,
         self::PLAYERS_PER_ROOM => PaceService::MAX_JOINED,
         self::NEW_PLAYERS_PER_ADDRESS => PaceService::NEW_PLAYER_LIMIT,
+        self::SHARES_PER_ROOM => 100,
+        // a word cloud in a hall of 600: most words repeat, and one check covers a whole vote
+        self::AI_CHECKS_PER_MINUTE => 300,
     ];
 
     /**
@@ -98,6 +113,11 @@ class Limits {
         self::RATE_AI_DRAFT => 10,
         self::RATE_AI_SUMMARY => 10,
         self::RATE_AI_GRADE => 10,
+        self::RATE_AI_GROUP => 10,
+        // sharing a room and the search for colleagues (one request per pause in typing)
+        self::RATE_SHARE => 60,
+        // reading a deck file (preview and import): each one unpacks up to 64 MB
+        self::RATE_IMPORT => 20,
     ];
 
     public function __construct(
@@ -105,7 +125,7 @@ class Limits {
     ) {
     }
 
-    /** @param self::IMAGE_BYTES_PER_OWNER|self::POLLS_PER_ROOM|self::ROOMS_PER_OWNER|self::QUESTION_LENGTH|self::PLAYERS_PER_ROOM|self::NEW_PLAYERS_PER_ADDRESS $key */
+    /** @param self::IMAGE_BYTES_PER_OWNER|self::POLLS_PER_ROOM|self::ROOMS_PER_OWNER|self::QUESTION_LENGTH|self::PLAYERS_PER_ROOM|self::NEW_PLAYERS_PER_ADDRESS|self::SHARES_PER_ROOM|self::AI_CHECKS_PER_MINUTE $key */
     public function get(string $key): int {
         return $this->read($key, self::DEFAULTS[$key] ?? throw new \InvalidArgumentException('Unknown limit ' . $key));
     }

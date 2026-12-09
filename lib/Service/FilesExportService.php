@@ -61,6 +61,32 @@ class FilesExportService {
         return $this->save($uid, $this->summaryFileName($room), $markdown);
     }
 
+    /**
+     * A deck file (DeckExchangeService::export) as "<room name> – Deck <date>.pulse"
+     * (or "… – Moodle <date>.xml"), same folder and clash rule.
+     *
+     * @return array{fileId: int, name: string, path: string}
+     * @throws FilesExportException with a message for the moderator
+     */
+    public function saveDeck(Room $room, string $uid, string $content, bool $withCode = true, string $format = 'pulse'): array {
+        return $this->save($uid, $this->deckFileName($room, $withCode, $format), $content);
+    }
+
+    /**
+     * "<room name> – Deck <YYYY-MM-DD>.pulse" (Moodle XML: "… – Moodle <date>.xml").
+     * Without a usable title the code, or "Deck" when the code must not show
+     * (a colleague's export).
+     */
+    public function deckFileName(Room $room, bool $withCode = true, string $format = 'pulse'): string {
+        [$label, $ext] = $format === 'moodle' ? ['Moodle', '.xml'] : [$this->l10n->t('Deck'), '.pulse'];
+        $suffix = ' – ' . $label . ' ' . $this->today() . $ext;
+        $name = $this->clean($room->titleOrEmpty() . $suffix, strlen($suffix));
+        if ($name !== null) {
+            return $name;
+        }
+        return $withCode ? $room->getCode() . $suffix : $label . ' ' . $this->today() . $ext;
+    }
+
     /** @return array{fileId: int, name: string, path: string} */
     private function save(string $uid, string $wanted, string $content): array {
         try {

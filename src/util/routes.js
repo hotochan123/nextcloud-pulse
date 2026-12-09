@@ -167,3 +167,69 @@ export function openProjector(code) {
 export function filesLink(fileId) {
 	return generateUrl('/f/{fileId}', { fileId })
 }
+
+/**
+ * Sharing: the users and groups to share a room with (GET ?search=).
+ * @return {string} URL
+ */
+export function shareesApi() {
+	return generateUrl('/apps/pulse/api/1.0/sharees')
+}
+
+/**
+ * Decks shared with me (GET).
+ * @return {string} URL
+ */
+export function sharedListApi() {
+	return generateUrl('/apps/pulse/api/1.0/shared')
+}
+
+/**
+ * API of a deck shared with me, named by the room id (never the code).
+ * @param {number} id room id
+ * @param {string} [suffix] path below it, e.g. '/copy' or '/polls/12'
+ * @return {string} URL
+ */
+export function sharedApi(id, suffix = '') {
+	return generateUrl('/apps/pulse/api/1.0/shared/' + id + suffix)
+}
+
+/**
+ * Image of a question of a deck shared with me; ?v= as in pollImage().
+ * @param {number} id room id
+ * @param {number} pollId question id
+ * @param {string} image file name of the image (poll.image)
+ * @return {string} URL
+ */
+export function sharedPollImage(id, pollId, image) {
+	return sharedApi(id, '/polls/' + pollId + '/image') + '?v=' + encodeURIComponent(image)
+}
+
+/**
+ * Knorke's HTTP API (another app on the same Nextcloud): the board list,
+ * a new board, a board's snapshot and /sync. Only the moderator's
+ * "To Knorke board" (components/KnorkeExport.vue) calls it.
+ * @param {string} path below /apps/knorke, starting with /api/v1/
+ * @return {string} URL
+ */
+export function knorkeApi(path) {
+	return generateUrl('/apps/knorke' + path)
+}
+
+/**
+ * Knorke: the page of a board (opened in a new tab).
+ * @param {number} id board id
+ * @return {string} URL
+ */
+export function knorkeBoard(id) {
+	return generateUrl('/apps/knorke/b/{id}', { id })
+}
+
+/**
+ * Deck file import: preview (suffix '/preview') and import as a new room (no suffix), POST.
+ * @param {string} [suffix] '' | '/preview'
+ * @return {string} URL
+ */
+export function importApi(suffix = '') {
+	return generateUrl('/apps/pulse/api/1.0/import' + suffix)
+}

@@ -41,6 +41,8 @@ class PublicNewTokenTest extends PublicControllerTestCase {
     private const TOKEN_ID = 'pulse-token-5';
     private const JOIN_ID = 'pulse-join-5';
     private const PRESENCE_ID = 'pulse-presence-5';
+    /** Followed by the token. */
+    private const VOTE_ID = 'pulse-vote-5-';
 
     // ── Presence ───────────────────────────────────────────────────────────
 
@@ -176,7 +178,40 @@ class PublicNewTokenTest extends PublicControllerTestCase {
         $this->voteController()->vote('ABCDEF');
         $this->voteController()->state('ABCDEF');
 
-        $this->assertSame([], $this->callsTo('registerAnonRequest'));
+        // only the known token's own vote limit
+        $this->assertSame(
+            [[self::VOTE_ID . self::ANNA, PublicVoteController::VOTE_TOKEN_LIMIT, PublicVoteController::VOTE_TOKEN_PERIOD, self::IP]],
+            $this->callsTo('registerAnonRequest'),
+        );
+    }
+
+    // ── Votes of a known token ─────────────────────────────────────────────
+
+    #[DataProvider('rooms')]
+    public function testAKnownTokenBeyondItsVoteLimitIs429AndNothingIsWritten(bool $self): void {
+        // A script resending a new word under one cookie, each one an AI check (security audit 2026-12, M1).
+        $this->room = $self ? $this->selfRoom() : $this->liveRoom();
+        $this->sendCookies('__Host-pulse_vt=' . self::EVE);
+        $this->exhausted = [self::VOTE_ID . self::EVE];
+        $this->params = ['value' => 'AA'];
+
+        $response = $this->voteController()->vote('ABCDEF');
+
+        $this->assertSame(Http::STATUS_TOO_MANY_REQUESTS, $response->getStatus());
+        $this->assertSame([], $this->callsTo('recordVote'));
+        $this->assertNoCookies($response);
+    }
+
+    public function testTheVoteLimitIsPerTokenNotPerAddress(): void {
+        // A class behind one NAT address: Eve's exhausted limit leaves Anna's vote alone.
+        $this->exhausted = [self::VOTE_ID . self::EVE];
+        $this->sendCookies('__Host-pulse_vt=' . self::ANNA);
+        $this->params = ['value' => 'AA'];
+
+        $response = $this->voteController()->vote('ABCDEF');
+
+        $this->assertSame(Http::STATUS_OK, $response->getStatus());
+        $this->assertSame([[self::ANNA, 'AA']], $this->callsTo('recordVote'));
     }
 
     #[DataProvider('rooms')]

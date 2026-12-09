@@ -11,6 +11,7 @@ use OCA\Pulse\AppInfo\Application;
 use OCA\Pulse\Db\Poll;
 use OCA\Pulse\Db\PollMapper;
 use OCA\Pulse\Db\Room;
+use OCA\Pulse\Db\Vote;
 use OCA\Pulse\Db\VoteMapper;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
@@ -50,16 +51,24 @@ class StateService {
         ?ThemeService $themes = null,
         // AI grading suggestion (desk only)
         ?GradingSuggestionService $grading = null,
+        // audience questions (the projector shows the one put on it; CSV)
+        ?QaService $qa = null,
+        // live reactions (the projector lets them rise unless switched off)
+        ?ReactionService $reactions = null,
     ) {
         $this->moderation = $moderation;
         $this->themes = $themes;
         $this->grading = $grading;
+        $this->qa = $qa;
+        $this->reactions = $reactions;
     }
 
     /** Not promoted: tests build the service without its constructor, then it stays null. */
     private ?ModerationService $moderation = null;
     private ?ThemeService $themes = null;
     private ?GradingSuggestionService $grading = null;
+    private ?QaService $qa = null;
+    private ?ReactionService $reactions = null;
 
     /** The tally the audience sees: without hidden or held back answers. */
     private function audienceTally(Poll $poll): array {
@@ -70,8 +79,8 @@ class StateService {
     }
 
     /** The moderator's tally of a moderated question, with the filter block. */
-    private function deskTally(Room $room, Poll $poll): array {
-        $votes = $this->voteMapper->findByPoll($poll->getId());
+    private function deskTally(Room $room, Poll $poll, ?array $votes = null): array {
+        $votes ??= $this->voteMapper->findByPoll($poll->getId());
         if ($this->moderation === null) {
             return $this->tallyService->tally($poll, $votes);
         }
@@ -96,19 +105,79 @@ class StateService {
     }
 
     /**
+     * The deck without its slides: slides take no answers, so no result,
+     * export or overview lists them, and the numbering counts questions only.
+     *
+     * @param ?Poll[] $deck the deck when the caller has it already
+     * @return list<Poll>
+     */
+    private function questions(Room $room, ?array $deck = null): array {
+        $deck ??= $this->deckService->deck($room);
+        return array_values(array_filter($deck, static fn (Poll $p): bool => !$p->isSlide()));
+    }
+
+    /**
      * Overall summary: every question of the deck with its tally.
+     *
+     * In a quiz every tally also carries `fullyCorrect`: how many answers got
+     * full marks (a vote's `correct` flag: with partial credit it is set only
+     * at full marks, a free-text answer only once accepted). Self-paced, only
+     * final answers count, as on the leaderboard. A poll room has null.
      *
      * @return list<array{poll:array, results:array}>
      */
     public function summary(Room $room): array {
+        $quiz = $room->getMode() === 'quiz';
+        $final = $quiz && PaceService::isSelf($room) ? $this->paceState->finalVoteFilter($room) : null;
         $out = [];
-        foreach ($this->deckService->deck($room) as $poll) {
+        foreach ($this->questions($room) as $poll) {
+            $votes = $this->voteMapper->findByPoll($poll->getId());
+            $results = $this->deskTally($room, $poll, $votes);
+            $results['fullyCorrect'] = $quiz ? self::fullyCorrect($votes, $final) : null;
             $out[] = [
                 'poll' => $this->deckService->ownerPoll($poll),
-                'results' => $this->deskTally($room, $poll),
+                'results' => $results,
             ];
         }
         return $out;
+    }
+
+    /**
+     * Number of answers with full marks among $votes; with $final only those
+     * it accepts (self-paced: an answer still in its correction window does
+     * not count yet).
+     *
+     * @param Vote[] $votes
+     * @param ?callable(Vote): bool $final
+     */
+    public static function fullyCorrect(array $votes, ?callable $final = null): int {
+        $n = 0;
+        foreach ($votes as $vote) {
+            $d = json_decode($vote->getPayload(), true);
+            if (is_array($d) && ($d['correct'] ?? false) === true && ($final === null || $final($vote))) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * The numbers on top of the summary that its question list does not
+     * carry: how many took part (distinct voters on the deck's questions,
+     * demo votes not counted; the meaning of the room list's "last round")
+     * and how many slides the deck has.
+     *
+     * @return array{participants:int, slides:int}
+     */
+    public function summaryOverview(Room $room): array {
+        $deck = $this->deckService->deck($room);
+        $questions = $this->questions($room, $deck);
+        $ids = array_map(static fn (Poll $p): int => $p->getId(), $questions);
+        $round = $ids === [] ? null : $this->voteMapper->lastRound($ids);
+        return [
+            'participants' => $round['participants'] ?? 0,
+            'slides' => count($deck) - count($questions),
+        ];
     }
 
     /**
@@ -127,7 +196,7 @@ class StateService {
         ]];
 
         $nr = 0;
-        foreach ($this->deckService->deck($room) as $poll) {
+        foreach ($this->questions($room) as $poll) {
             $nr++;
             $tally = $this->tallyService->tally($poll, $this->voteMapper->findByPoll($poll->getId()));
             // Hidden answers stay in the export, marked.
@@ -135,6 +204,10 @@ class StateService {
                 $tally = $this->moderation->markForCsv($room, $poll, $tally);
             }
             array_push($rows, ...$this->csvRows($nr, $poll, $tally));
+        }
+        // Audience questions after the deck, with their votes and state.
+        if ($this->qa !== null) {
+            array_push($rows, ...$this->qa->csvRows($room));
         }
         return CsvFormat::document($rows);
     }
@@ -149,7 +222,7 @@ class StateService {
      */
     public function resultRows(Room $room): array {
         $out = [];
-        foreach ($this->deckService->deck($room) as $poll) {
+        foreach ($this->questions($room) as $poll) {
             $tally = $this->audienceTally($poll);
             $out[] = ['poll' => $poll, 'tally' => $tally, 'rows' => $this->cells($poll, $tally, false)];
         }
@@ -167,7 +240,16 @@ class StateService {
      */
     private function csvRows(int $nr, Poll $poll, array $tally): array {
         $lead = [$nr, $poll->getQuestion(), $this->typeLabel($poll->getType())];
-        return array_map(static fn (array $row): array => [...$lead, ...$row], $this->cells($poll, $tally, true));
+        $cells = $this->cells($poll, $tally, true);
+        // Partial credit: how many answers were fully and partly right (this
+        // export has no row per person).
+        if (is_array($tally['credit'] ?? null)) {
+            $total = (int)$tally['total'];
+            foreach ([[$this->l10n->t('Fully right'), (int)$tally['credit']['full']], [$this->l10n->t('Partly right'), (int)$tally['credit']['partial']]] as [$label, $count]) {
+                $cells[] = [$label, $count, $total > 0 ? round($count / $total * 100) . '%' : ''];
+            }
+        }
+        return array_map(static fn (array $row): array => [...$lead, ...$row], $cells);
     }
 
     /**
@@ -361,13 +443,16 @@ class StateService {
         }
         $poll = $this->deckService->requirePollInRoom($room, $pollId);
         $tally = $this->deskTally($room, $poll);
-        // Live participant count for the moderator badge, piggybacked on the poll (2.5 s).
+        // Live participant count for the moderator badge, piggybacked on the poll (2.5 s),
+        // with the server time it was counted at: the desk passes both on to its
+        // projector preview, so header and preview show one number.
         $tally['present'] = $this->roomService->presentCount($room);
+        $tally['serverNow'] = $this->timeFactory->getTime();
         if ($room->getMode() === 'quiz') {
-            // Server time + question timing for the countdown, status + live leaderboard.
-            $tally['serverNow'] = $this->timeFactory->getTime();
+            // Question timing for the countdown, status + live leaderboard.
             $tally['startedAt'] = $poll->getStartedAt();
             $tally['timeLimit'] = $poll->getTimeLimit();
+            $tally['questionEndsAt'] = self::questionEndsAt($poll);
             $tally['status'] = $poll->getStatus();
             $tally['practice'] = $room->getPractice();
             // No running leaderboard in a practice run (no scoring) or with
@@ -409,6 +494,13 @@ class StateService {
         if (PaceService::isSelf($room)) {
             return $this->selfVersion($this->paceState->publicState($room, $voterToken, $withPresence));
         }
+        // The projector shows an audience question put on it: its part of the
+        // version. Phones (no presence) never pay for it.
+        $qaPart = $withPresence && $this->qa !== null ? ':q' . $this->qa->version($room) : '';
+        // Live reactions rise on the projector while its switch is on: their part, too.
+        if ($withPresence && $this->reactions !== null) {
+            $qaPart .= $this->reactions->screenVersion($room);
+        }
         $activeId = $room->getActivePollId();
         if ($activeId === 0) {
             // Lobby: the "N here" counter should be live -> presence count goes into the
@@ -417,13 +509,17 @@ class StateService {
             // one's own name still stands — a reset and the practice-run
             // switch delete all players, and without the count a
             // phone would hold on to "Ready, Anna" until the first question is already running.
+            // Lobby only: the switch "Generated nicknames" (the name form). During a
+            // question it would cost a read on the hot voting path; a phone still on
+            // the name form gets it with the next state change, or after a refused join.
             return $this->opaque('idle:' . $this->roomService->presentCount($room)
-                . ':' . $this->roomFlags($room) . ':' . $this->voteService->playerCount($room));
+                . ':' . $this->roomFlags($room) . ':' . $this->voteService->playerCount($room) . $qaPart
+                . ':' . ($this->generatedNames($room) ? 'g' : '-'));
         }
         try {
             $poll = $this->pollMapper->find($activeId);
         } catch (DoesNotExistException) {
-            return $this->opaque('idle');
+            return $this->opaque('idle' . $qaPart);
         }
         // Change stamp instead of a plain count: a CHANGED poll
         // answer (upsert) leaves the count unchanged, so it would be answered with 204
@@ -448,7 +544,7 @@ class StateService {
             // but an edit of it on a revealed question must reach the screens.
             . ':' . crc32((string)$poll->getExplanation());
         return $this->opaque($activeId . ':' . $poll->getStatus() . ':' . $poll->getStartedAt() . ':' . $stamp
-            . ':' . crc32((string)$poll->getAnswerKey()) . $this->moderationVersion($poll) . $flags . $presence);
+            . ':' . crc32((string)$poll->getAnswerKey()) . $this->moderationVersion($poll) . $flags . $presence . $qaPart);
     }
 
     /**
@@ -583,12 +679,21 @@ class StateService {
             // Switch "AI help": the phone says that free-text answers are evaluated with AI.
             'aiHelp' => $this->moderation?->aiHelp($room) ?? false,
         ];
+        // The projector (spectator) shows an audience question put on it instead of the stage.
+        if ($withPresence && $this->qa !== null) {
+            $base['qa'] = $this->qa->screenItem($room);
+        }
+        if ($withPresence && $this->reactions !== null) {
+            $base['reactions'] = $this->reactions->screenItem($room);
+        }
         if ($quiz) {
             $base['nickname'] = $this->voteService->playerNickname($room, $voterToken);
             $base['myResult'] = null;
             // leaderboard plus leaderboardTotal/Me/Around (PublicPayload::withLeaderboard)
             $base = PublicPayload::withLeaderboard($base, null);
             $base['practice'] = $room->getPractice();
+            // "Generated nicknames": the name form offers generated names only.
+            $base['generatedNames'] = $this->generatedNames($room);
         }
 
         $activeId = $room->getActivePollId();
@@ -623,6 +728,8 @@ class StateService {
         }
 
         $pollData = $this->publicPoll($room, $poll, $revealed);
+        // The end of the countdown as a server time (no spoiler: only when it ends).
+        $pollData['questionEndsAt'] = $quiz ? self::questionEndsAt($poll) : null;
         if ($quiz && $revealed) {
             // Disclose the right answer(s) only on reveal: choice/truefalse
             // via correctOption, the other types via the answerKey (correct set /
@@ -665,7 +772,7 @@ class StateService {
                 $d = json_decode($myVote->getPayload(), true) ?: [];
                 // Before the reveal only confirm "submitted", not yet right/points.
                 $base['myResult'] = $revealed
-                    ? ['answered' => true, 'correct' => !empty($d['correct']), 'points' => (int)($d['points'] ?? 0)]
+                    ? ['answered' => true, 'correct' => !empty($d['correct']), 'points' => (int)($d['points'] ?? 0)] + self::shareField($d)
                     : ['answered' => true, 'correct' => null, 'points' => null];
             }
             // Practice run: no leaderboard (the individual right/wrong feedback
@@ -714,7 +821,11 @@ class StateService {
             return $this->paceState->publicSummary($room, $voterToken);
         }
         $quiz = $room->getMode() === 'quiz';
+        // Slides: never listed (no answers). The end check below runs on the
+        // whole deck: a quiz can be ended while a slide is on the screen.
         $deck = $this->pollMapper->findByRoom($room->getId());
+        $endDeck = $deck;
+        $deck = $this->questions($room, $deck);
 
         // "Reveal at the end": only after endQuiz is there anything to see at all.
         // The end only counts as long as nothing new is running: if the cursor is on
@@ -724,7 +835,7 @@ class StateService {
         // second safeguard for rooms that were left in that state before).
         $activeId = $room->getActivePollId();
         $endReached = false;
-        foreach ($deck as $poll) {
+        foreach ($endDeck as $poll) {
             if ($poll->getStatus() === 'ended' && ($activeId === 0 || $poll->getId() === $activeId)) {
                 $endReached = true;
                 break;
@@ -805,6 +916,18 @@ class StateService {
      * Question for the public view, shuffled spoiler-free before the reveal
      * (rules and reasoning: PublicView::poll).
      */
+    /**
+     * When the countdown of a quiz question ends, in Unix seconds of the server;
+     * null without a time limit or before the question was started. Desk,
+     * projector and preview count the remaining time from this one value and
+     * `serverNow`.
+     */
+    public static function questionEndsAt(Poll $poll): ?int {
+        $limit = $poll->getTimeLimit();
+        $started = $poll->getStartedAt();
+        return $limit > 0 && $started > 0 ? $started + $limit : null;
+    }
+
     private function publicPoll(Room $room, Poll $poll, bool $revealed): array {
         return PublicView::poll($room, $poll, $revealed, $this->config->getSystemValueString('secret', ''));
     }
@@ -813,7 +936,7 @@ class StateService {
      * One's own answer to a question — right/points only once the question
      * has been revealed (otherwise the feedback would give away the solution).
      *
-     * @return ?array{value:mixed, correct:?bool, points:?int}
+     * @return ?array{value:mixed, correct:?bool, points:?int, share?:float}
      */
     private function myAnswer(Poll $poll, #[\SensitiveParameter] ?string $voterToken, bool $quiz, bool $revealed): ?array {
         if ($voterToken === null || $voterToken === '') {
@@ -829,6 +952,43 @@ class StateService {
             'value' => $vote->getValueFor($poll->getType()),
             'correct' => ($quiz && $revealed) ? !empty($d['correct']) : null,
             'points' => ($quiz && $revealed) ? (int)($d['points'] ?? 0) : null,
-        ];
+        ] + (($quiz && $revealed) ? self::shareField($d) : []);
+    }
+
+    /**
+     * The credit of a graded quiz answer in whole percent: 100 when right, the
+     * share of a partly right one kept within 1…99 (so it never reads as all or
+     * nothing), else 0.
+     */
+    public static function creditPercent(array $d): int {
+        if (!empty($d['correct'])) {
+            return 100;
+        }
+        $share = self::shareOf($d) ?? 0.0;
+        return $share > 0 ? max(1, min(99, (int)round($share * 100))) : 0;
+    }
+
+    /**
+     * ['share' => …] of a partial-credit answer, [] for every other one: the
+     * field exists only where a share does, so other answers look as before.
+     *
+     * @return array{share?: float}
+     */
+    public static function shareField(array $d): array {
+        $share = self::shareOf($d);
+        return $share === null ? [] : ['share' => $share];
+    }
+
+    /**
+     * The share of a partial-credit answer (0…1) from its stored payload;
+     * null for an answer without one (switch off, or given before it was on).
+     */
+    public static function shareOf(array $d): ?float {
+        return isset($d['share']) && is_numeric($d['share']) ? max(0.0, min(1.0, (float)$d['share'])) : null;
+    }
+
+    /** The room's switch "Generated nicknames" (isset: tests build this class without its constructor). */
+    private function generatedNames(Room $room): bool {
+        return NicknameGenerator::enabled(isset($this->config) ? $this->config : null, $room);
     }
 }

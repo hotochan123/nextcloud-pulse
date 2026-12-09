@@ -48,7 +48,7 @@ export default {
 		document.addEventListener('visibilitychange', this.onPollVisibility)
 		this.pollTick()
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.pollStopped = true
 		this.pollClear()
 		document.removeEventListener('visibilitychange', this.onPollVisibility)

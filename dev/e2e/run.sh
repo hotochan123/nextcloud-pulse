@@ -21,7 +21,9 @@
 # playwright-core (dev/e2e/package-lock.json) lives in the Docker volume pulse-e2e-node-1.49.1, filled by
 # `npm ci` on the first run (needs the registry once), offline afterwards.
 #
-# Env: IMAGE (nextcloud:34-apache), KEEP=1, PULSE_E2E_URL / _USER / _PASS, and the knobs of e2e.mjs
+# Env: IMAGE (nextcloud:34-apache), KEEP=1, PULSE_E2E_URL / _USER / _PASS, PULSE_E2E_KNORKE (a Knorke checkout for
+# the case knorke, mounted read-only as custom_apps/knorke; default: knorke next to the main checkout of Pulse, found
+# through git), and the knobs of e2e.mjs
 # (PULSE_E2E_ONLY, PULSE_E2E_REPEAT, PULSE_E2E_TIMEOUT, PULSE_E2E_SELFTEST, PULSE_E2E_SEED, PULSE_E2E_SWEEP, PULSE_E2E_COLLECT, PULSE_E2E_CATALOG), passed through.
 # Output: one line per case (ok <case> / FAIL <case>: <message>), last line E2E <ok>/<failed>; the report and a
 # screenshot per red case go to a fresh directory named on stderr.
@@ -77,10 +79,23 @@ else
 	pw() { head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20; }
 	REDIS_PASS="$(pw)"; ADMIN_PASS="$(pw)"; USER_PASS="$(pw)"
 	USER_NAME=alice
+	# case knorke: a Knorke checkout, mounted read-only (PULSE_E2E_KNORKE, else knorke next to Pulse's main checkout)
+	KNORKE="${PULSE_E2E_KNORKE:-}"
+	if [ -z "$KNORKE" ]; then
+		common="$(git -C "$APP" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+		[ -n "$common" ] && KNORKE="$(dirname "$(dirname "$common")")/knorke"
+	fi
+	KNORKE_MOUNT=()
+	if [ -n "$KNORKE" ] && [ -f "$KNORKE/appinfo/info.xml" ] && grep -q '<id>knorke</id>' "$KNORKE/appinfo/info.xml"; then
+		KNORKE_MOUNT=(-v "$KNORKE:/var/www/html/custom_apps/knorke:ro")
+	else
+		log "no Knorke checkout (PULSE_E2E_KNORKE): case knorke will fail"
+		KNORKE=""
+	fi
 	docker run -d --name "$C-redis" redis:7-alpine redis-server --requirepass "$REDIS_PASS" >/dev/null \
 		|| fail "redis did not start"
 	docker run -d --name "$C" --link "$C-redis:redis" -v "$APP:/var/www/html/custom_apps/pulse:ro" \
-		-v "$APP/dev/e2e/fakeai:/var/www/html/custom_apps/pulse_fakeai:ro" \
+		-v "$APP/dev/e2e/fakeai:/var/www/html/custom_apps/pulse_fakeai:ro" "${KNORKE_MOUNT[@]}" \
 		-e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD="$ADMIN_PASS" -e NEXTCLOUD_TRUSTED_DOMAINS=localhost \
 		-e SQLITE_DATABASE=nextcloud -e REDIS_HOST=redis -e REDIS_HOST_PASSWORD="$REDIS_PASS" "$IMAGE" >/dev/null \
 		|| fail "Nextcloud container did not start"
@@ -100,11 +115,14 @@ else
 	out="$(occ app:enable pulse 2>&1)" || fail "occ app:enable pulse failed: $out"
 	# cases filter, ai and summary: a fake text-generation provider and the worker that runs its tasks at once
 	out="$(occ app:enable --force pulse_fakeai 2>&1)" || fail "occ app:enable pulse_fakeai failed: $out"
+	if [ -n "$KNORKE" ]; then
+		out="$(occ app:enable knorke 2>&1)" || fail "occ app:enable knorke failed: $out"
+	fi
 	docker exec -d -u 33 "$C" php occ taskprocessing:worker --interval=1 || fail "the task processing worker did not start"
 	docker exec -u 33 -e OC_PASS="$USER_PASS" "$C" php occ user:add --password-from-env --display-name=Alice alice >/dev/null \
 		|| fail "user alice could not be added"
 	occ user:setting alice core lang en >/dev/null
-	# case admin: the test account opens the admin section "Pulse" and adds a throwaway account
+	# cases admin and share: the test account opens the admin section "Pulse" and adds throwaway accounts
 	occ group:adduser admin alice >/dev/null || fail "alice could not be made an admin"
 	# Right after app:enable the web server may still answer 404 on Pulse's routes. Probe with another Host
 	# header (localhost:1) so the route cache of "localhost", which the browser uses, is not filled without Pulse.
@@ -124,6 +142,7 @@ log "browser cases against $URL"
 set +e
 docker run --rm --init --name "$C-browser" "${NET[@]}" --shm-size=1g \
 	-v "$APP/dev/e2e:/work:ro" -v "$PW_VOLUME:/deps:ro" -v "$OUT:/out" \
+	-v "$APP/lib/Service/nickname-words.json:/data/nickname-words.json:ro" -e PULSE_E2E_WORDS=/data/nickname-words.json \
 	-e PULSE_E2E_URL="$URL" -e PULSE_E2E_USER="$USER_NAME" -e PULSE_E2E_PASS="$USER_PASS" \
 	-e PULSE_E2E_ONLY -e PULSE_E2E_REPEAT -e PULSE_E2E_TIMEOUT -e PULSE_E2E_SELFTEST -e PULSE_E2E_SHOTS -e PULSE_E2E_SEED -e PULSE_E2E_SWEEP -e PULSE_E2E_COLLECT -e PULSE_E2E_CATALOG -e PULSE_E2E_TRACE \
 	-e PULSE_E2E_PW=/deps/node_modules/playwright-core/index.mjs -e PULSE_E2E_OUT=/out \

@@ -10,7 +10,21 @@
 			<p v-if="aiHelp && roomExists && !review" class="ai-notice" role="note">
 				<PulseIcon name="flag" size="1em" /> {{ t('pulse', 'Free-text answers are evaluated with AI') }}
 			</p>
+			<!-- Audience questions: in a moderated room the phone has two tabs, the
+			     running question and "Questions". The choice stays when the question
+			     changes; a new one puts a dot on "Question". -->
+			<div v-if="qaAvailable" class="qa-tabs" role="tablist" :aria-label="t('pulse', 'Views')">
+				<button id="qa-tab-question" type="button" role="tab" class="qa-tab" :class="{ 'is-on': !qaShown }" :aria-selected="qaShown ? 'false' : 'true'" @click="showQuestionTab">
+					{{ t('pulse', 'Question') }}<span v-if="qaDot" class="qa-dot" :title="t('pulse', 'New question')" />
+					<span v-if="qaDot" class="pace-sr">{{ t('pulse', 'New question') }}</span>
+				</button>
+				<button id="qa-tab-questions" type="button" role="tab" class="qa-tab" :class="{ 'is-on': qaShown }" :aria-selected="qaShown ? 'true' : 'false'" @click="qaTab = 'questions'">
+					{{ t('pulse', 'Questions') }}
+				</button>
+			</div>
+			<QaPhone v-if="qaAvailable && qaMounted" v-show="qaShown" :code="code" :active="qaShown" role="tabpanel" aria-labelledby="qa-tab-questions" />
 			<!-- Join: enter the 6-character code (§4.6 — its own step, unchanged here) -->
+			<template v-if="!qaShown">
 			<!-- Overall summary: all questions with the result + your own answer.
 			     Sits deliberately BEFORE the live branches and lies on top of them; as soon as the
 			     moderator opens another question, it closes by itself. -->
@@ -30,6 +44,7 @@
 						<p v-if="it.mine" class="review-mine" :class="{ 'is-ok': it.mine.correct === true, 'is-no': it.mine.correct === false }">
 							<span class="review-mine-lbl">{{ t('pulse', 'Your answer:') }}</span> <b>{{ myAnswerText(it) }}</b>
 							<span v-if="it.mine.correct === true" class="pulse-chip is-success review-chip"><PulseIcon name="check" size="1em" /> +{{ it.mine.points }}</span>
+							<span v-else-if="it.mine.correct === false && partlyPercent(it.mine.share) !== null" class="pulse-chip is-warning review-chip" data-partial><PulseIcon name="check" size="1em" /> {{ partlyPercent(it.mine.share) }} % · +{{ it.mine.points }}</span>
 							<span v-else-if="it.mine.correct === false" class="pulse-chip is-error review-chip"><PulseIcon name="close" size="1em" /> {{ t('pulse', 'missed') }}</span>
 							<!-- Self-paced: no verdict yet (free text still open, or "At the end"). -->
 							<span v-else-if="it.mine.verdict === 'pending'" class="pulse-chip is-warning review-chip"><PulseIcon name="hourglass" size="1em" /> {{ t('pulse', 'Being checked') }}</span>
@@ -48,7 +63,7 @@
 				<p class="eyebrow-p">Pulse</p>
 				<h1>{{ t('pulse', 'Enter code') }}</h1>
 				<div class="digits" role="group" :aria-label="t('pulse', 'Room code, 6 characters')">
-					<input v-for="i in 6" :key="i" ref="digits"
+					<input v-for="i in 6" :key="i"
 						class="digit" type="text" maxlength="1"
 						autocapitalize="characters" autocomplete="off" spellcheck="false"
 						:value="digits[i - 1]" :aria-label="t('pulse', 'Character {number} of 6', { number: i })"
@@ -82,19 +97,31 @@
 				</p>
 				<PulseIcon name="quiz" size="2.4em" class="nick-ico" />
 				<h1>{{ t('pulse', 'What is your name?') }}</h1>
-				<p class="muted nick-hint">{{ t('pulse', 'Your name appears on the leaderboard.') }}</p>
+				<p class="muted nick-hint">{{ generatedNames ? t('pulse', 'Pick a name for the leaderboard.') : t('pulse', 'Your name appears on the leaderboard.') }}</p>
 				<p v-if="isPaced && paceUntil" class="pace-when">
 					<PulseIcon name="calendar" size="1.1em" />
 					<span>{{ t('pulse', 'Open until {time}', { time: paceUntil }) }}</span>
 					<span v-if="closesInMin" class="pulse-chip is-warning pace-soon">{{ n('pulse', 'Closes in %n min', 'Closes in %n min', closesInMin) }}</span>
 				</p>
-				<label class="nick-field">
+				<!-- "Generated nicknames": three names to pick from, no free input. -->
+				<div v-if="generatedNames" class="nick-choices" role="group" :aria-label="t('pulse', 'Suggested names')">
+					<button v-for="name in nickChoices" :key="name" type="button" class="nick-choice"
+						:class="{ 'is-picked': nickPick === name }" :aria-pressed="nickPick === name ? 'true' : 'false'"
+						:disabled="joining" @click="nickPick = name">
+						<PulseIcon v-if="nickPick === name" name="check" size="1.1em" class="nick-choice-ico" />
+						<span class="nick-choice-name">{{ name }}</span>
+					</button>
+					<button type="button" class="pulse-btn is-secondary nick-roll" :disabled="joining" @click="rollNames">
+						<PulseIcon name="reset" size="1em" /> {{ t('pulse', 'Roll again') }}
+					</button>
+				</div>
+				<label v-else class="nick-field">
 					<input v-model="nickInput" class="nick-input" type="text" maxlength="24"
 						autocomplete="off" :placeholder="t('pulse', 'Your name')" @keyup.enter="join">
 					<span class="nick-count">{{ nickInput.length }} / 24</span>
 				</label>
-				<p v-if="nickError" class="entry-error">{{ nickError }}</p>
-				<button class="submit" :disabled="joining || !nickInput.trim()" @click="join">
+				<p v-if="nickError" class="entry-error" role="alert">{{ nickError }}</p>
+				<button class="submit" :disabled="joining || !nickName" @click="join">
 					{{ joining ? '…' : (isPaced ? t('pulse', 'Next') : t('pulse', 'Let’s go')) }}
 				</button>
 				<p v-if="isPaced && paceState === 'open'" class="muted pace-device">{{ t('pulse', 'Started on another device? Ask your host — you would start again from question 1.') }}</p>
@@ -220,6 +247,36 @@
 				</div>
 			</div>
 
+			<!-- Self-paced slide: nobody watches a projector, so the phone shows it as a
+			     card — heading, text, image — with "Next" in the submit zone. No timer,
+			     no answers, no points. -->
+			<div v-else-if="isPaced && poll.type === 'slide'" class="h-app pace-slide">
+				<div ref="scroll" class="h-scroll">
+					<span v-if="practice" class="pulse-chip is-warning practice-chip"><PulseIcon name="warning" size="1em" /> {{ t('pulse', 'Practice run · does not count') }}</span>
+					<!-- Heading first: the focus lands on it after "Next" and scrolls it to the top. -->
+					<h1 class="q slide-heading" tabindex="-1">{{ poll.question }}</h1>
+					<button v-if="poll.image" type="button" class="h-img pace-slide-img"
+						:aria-label="t('pulse', 'Enlarge image')" @click="zoom = true">
+						<img :src="imageUrl(poll)" :alt="t('pulse', 'Image for the slide')">
+					</button>
+					<p v-if="poll.slide && poll.slide.text" class="slide-text">{{ poll.slide.text }}</p>
+				</div>
+				<div class="h-submit">
+					<button class="pulse-btn is-primary submit-btn pace-next" :disabled="!canNext" :aria-busy="nextBusy ? 'true' : 'false'" @click="nextStep">
+						{{ nextBusy ? '…' : nextLabel }}
+					</button>
+				</div>
+			</div>
+
+			<!-- Slide: the content is on the projector; the phone only points there. -->
+			<div v-else-if="poll.type === 'slide'" class="center slide-wait" role="status">
+				<span v-if="practice" class="pulse-chip is-warning practice-chip"><PulseIcon name="warning" size="1em" /> {{ t('pulse', 'Practice run · does not count') }}</span>
+				<PulseIcon name="beamer" size="2.4em" class="state-ico" />
+				<p class="slide-watch">{{ t('pulse', 'Watch the screen') }}</p>
+				<h1 class="q slide-q">{{ poll.question }}</h1>
+				<p v-if="isQuiz && nickname" class="you">{{ nickname }}</p>
+			</div>
+
 			<div v-else-if="revealed" class="h-app">
 				<div class="h-scroll">
 					<span v-if="practice" class="pulse-chip is-warning practice-chip"><PulseIcon name="warning" size="1em" /> {{ t('pulse', 'Practice run · does not count') }}</span>
@@ -227,11 +284,12 @@
 
 					<!-- 1. Your own result sits ABOVE the distribution — it is what
 					     people look for first (§8.6). -->
-					<div v-if="isQuiz && myResult && myResult.answered" class="verdict" :class="myResult.correct ? 'is-ok' : 'is-no'">
-						<span class="verdict-mark"><PulseIcon :name="myResult.correct ? 'check' : 'close'" size="2em" /></span>
-						<span class="verdict-text">{{ myResult.correct ? t('pulse', 'Correct!') : t('pulse', 'Not this time') }}</span>
-						<span v-if="myResult.correct" class="pulse-chip is-success verdict-points">+{{ myResult.points }}</span>
-						<span v-else class="verdict-sub">{{ t('pulse', 'No point — the correct answer is marked.') }}</span>
+					<div v-if="isQuiz && myResult && myResult.answered" class="verdict" :class="myResult.correct ? 'is-ok' : (myPartly ? 'is-part' : 'is-no')" :data-verdict="myResult.correct ? 'correct' : (myPartly ? 'partial' : 'wrong')">
+						<span class="verdict-mark"><PulseIcon :name="myResult.correct || myPartly ? 'check' : 'close'" size="2em" /></span>
+						<span class="verdict-text">{{ myResult.correct ? t('pulse', 'Correct!') : (myPartly || t('pulse', 'Not this time')) }}</span>
+						<span v-if="myResult.correct || myPartly" class="pulse-chip verdict-points" :class="myResult.correct ? 'is-success' : 'is-warning'">+{{ myResult.points }}</span>
+						<span v-if="myPartly" class="verdict-sub">{{ t('pulse', 'Part of the points — the correct answer is marked.') }}</span>
+						<span v-else-if="!myResult.correct" class="verdict-sub">{{ t('pulse', 'No point — the correct answer is marked.') }}</span>
 						<span v-if="myRank" class="verdict-sub">{{ t('pulse', 'Place') }} <b>{{ myRank.rank }}</b> · {{ n('pulse', '%n point', '%n points', myRank.score) }}</span>
 					</div>
 					<div v-else-if="!isQuiz && voted" class="mine-box">
@@ -474,6 +532,7 @@
 						<p class="band pace-verdict" :class="paceBand.cls" role="status" :data-verdict="paceVerdict || 'none'">
 							<PulseIcon :name="paceBand.icon" size="1.1em" /> {{ paceBand.text }}
 							<span v-if="paceVerdict === 'correct'" class="pulse-chip is-success pace-points">+{{ myResult.points }}</span>
+							<span v-else-if="paceVerdict === 'partial'" class="pulse-chip is-warning pace-points">+{{ myResult.points }}</span>
 						</p>
 						<button class="pulse-btn is-primary submit-btn pace-next" :disabled="!canNext" :aria-busy="nextBusy ? 'true' : 'false'" @click="nextStep">
 							{{ nextBusy ? '…' : nextLabel }}
@@ -492,6 +551,7 @@
 					</template>
 				</div>
 			</div>
+			</template>
 
 			<!-- Picker sheet for matching (§8.3) — lies ABOVE the scroll area,
 			     not inside it: a sheet inside the scroll container would be clipped. -->
@@ -521,6 +581,9 @@
 			<p v-if="code && roomExists && !online" class="conn-off" role="status">{{ t('pulse', 'Connection lost — trying again …') }}</p>
 			<!-- Self-paced: announcement for screen readers on card and question changes (§2.11) -->
 			<p v-if="isPaced" class="pace-sr" aria-live="polite">{{ paceAnnounce }}</p>
+			<!-- Live reactions: in a moderated room at any time (in a quiz once joined),
+			     at the bottom of the page below everything else, so it covers no answer. -->
+			<ReactionBar v-if="qaAvailable" :code="code" />
 		</div>
 	</div>
 </template>
@@ -535,6 +598,8 @@ import axios from '@nextcloud/axios'
 import { PHONE_TIMEOUT, publicApi, pollImage, participantPage, joinPage } from './util/routes.js'
 import { loadState } from '@nextcloud/initial-state'
 import { t, n } from './util/l10n.js'
+import { getLanguage } from '@nextcloud/l10n'
+import { nameLanguage, suggestNames } from './util/nicknames.js'
 import { showError, serverMessage } from './toast.js'
 import { option, withPalette } from './util/palette.js'
 import { formatCode, remainingSecs, remainingPct } from './util/format.js'
@@ -542,14 +607,17 @@ import { reloadOnProtocolMismatch } from './util/protocol.js'
 import pollingMixin from './mixins/polling.js'
 import pacePhone from './mixins/pace-phone.js'
 import { phoneDelay } from './util/pace.js'
+import { partlyPercent, partlyRightText } from './util/partial-credit.js'
 import PulseIcon from './components/ui/PulseIcon.vue'
 import ResultsView from './components/ResultsView.vue'
 import Leaderboard from './components/Leaderboard.vue'
+import QaPhone from './components/QaPhone.vue'
+import ReactionBar from './components/ReactionBar.vue'
 
 export default {
 	name: 'Participant',
 	mixins: [pollingMixin, pacePhone],
-	components: { PulseIcon, ResultsView, Leaderboard },
+	components: { PulseIcon, ResultsView, Leaderboard, QaPhone, ReactionBar },
 	data() {
 		return {
 			code: loadState('pulse', 'code', ''),
@@ -557,6 +625,9 @@ export default {
 			mode: '',
 			roomTitle: '',   // room name from publicState.room (empty = none)
 			review: null,       // loaded overall summary (null = live view)
+			qaTab: 'question', // audience questions: 'question' (the running one) | 'questions'
+			qaMounted: false,   // the tab "Questions" was opened once (it keeps its draft)
+			qaDot: false,       // a new question started while "Questions" was open
 			reviewBusy: false,
 			reviewAt: 0,        // question ID when opened — if it changes, we close
 			practice: false,
@@ -590,6 +661,10 @@ export default {
 			// Quiz
 			nickname: null,
 			nickInput: '',
+			// "Generated nicknames": the switch, the three names shown, the one picked
+			generatedNames: false,
+			nickChoices: [],
+			nickPick: '',
 			nickError: '',
 			joining: false,
 			myResult: null,
@@ -622,6 +697,26 @@ export default {
 		}
 	},
 	computed: {
+		// "Partly right – 60 %" of a revealed partial-credit answer, else ''.
+		myPartly() {
+			return this.myResult && this.myResult.correct === false ? partlyRightText(this.myResult.share) : ''
+		},
+		// The name "Let’s go" sends: the picked generated one, or the typed one.
+		nickName() {
+			return this.generatedNames ? this.nickPick : this.nickInput.trim()
+		},
+		// Audience questions: moderated rooms only (poll and quiz), in a quiz once
+		// joined, not over the overall summary. mode is '' until the first state.
+		qaAvailable() {
+			return !!this.code && this.roomExists && this.mode !== '' && !this.isPaced
+				&& (!this.isQuiz || !!this.nickname) && !this.review
+		},
+		qaShown() {
+			return this.qaAvailable && this.qaTab === 'questions'
+		},
+		qaPollKey() {
+			return this.poll ? this.poll.id : 0
+		},
 		spacedCode() {
 			return formatCode(this.code)
 		},
@@ -871,13 +966,27 @@ export default {
 			document.addEventListener('visibilitychange', this.onPollVisibility)
 		}
 	},
-	beforeDestroy() {
+	beforeUnmount() {
 		this.pollStopped = true
 		this.pollClear()
 		if (this.tickTimer) clearInterval(this.tickTimer)
 		document.removeEventListener('visibilitychange', this.onPollVisibility)
 	},
+	watch: {
+		qaTab(tab) {
+			if (tab === 'questions') this.qaMounted = true
+		},
+		// A new running question while "Questions" is open: a dot on "Question".
+		qaPollKey(id, before) {
+			if (id && id !== before && this.qaShown) this.qaDot = true
+		},
+	},
 	methods: {
+		partlyPercent,
+		showQuestionTab() {
+			this.qaTab = 'question'
+			this.qaDot = false
+		},
 		// ── Matching ────────────────────────────────────────────────────────
 		initMatch(poll, mine) {
 			if (!poll || poll.type !== 'match') return { targets: [], pick: {} }
@@ -1108,6 +1217,8 @@ export default {
 			}
 			if ('practice' in data) this.practice = !!data.practice
 			this.aiHelp = !!data.aiHelp
+			this.generatedNames = !!data.generatedNames
+			if (this.generatedNames && !this.nickChoices.length) this.rollNames()
 			this.serverSkew = (data.serverNow || Math.floor(Date.now() / 1000)) - Math.floor(Date.now() / 1000)
 			// Quiz extras (keys only present in quiz mode)
 			if ('nickname' in data) this.nickname = data.nickname
@@ -1275,10 +1386,10 @@ export default {
 			// With 1:1 matching the choice swaps: whoever already had the target becomes free.
 			for (const item of this.matchItems) {
 				if (item.id !== this.sheetFor && this.matchPick[item.id] === targetId) {
-					this.$set(this.matchPick, item.id, '')
+					this.matchPick[item.id] = ''
 				}
 			}
-			this.$set(this.matchPick, this.sheetFor, targetId)
+			this.matchPick[this.sheetFor] = targetId
 			this.sheetFor = null
 		},
 		usedTarget(targetId, exceptItemId) {
@@ -1365,7 +1476,7 @@ export default {
 			this.submit(this.spectrumPayload)
 		},
 		onSpectrumInput(id, e) {
-			this.$set(this.spectrumVals, id, Number(e.target.value))
+			this.spectrumVals[id] = Number(e.target.value)
 		},
 		aspectAria(asp) {
 			const sc = this.poll.scale
@@ -1432,8 +1543,14 @@ export default {
 		},
 
 		// ── Joining the quiz ────────────────────────────────────────────────
+		// Three new generated names in the phone's language, none of the ones shown.
+		rollNames() {
+			this.nickChoices = suggestNames(nameLanguage(getLanguage()), 3, this.nickChoices)
+			this.nickPick = this.nickChoices[0] || ''
+		},
+
 		async join() {
-			const name = this.nickInput.trim()
+			const name = this.nickName
 			if (!name || this.joining) return
 			this.joining = true
 			this.nickError = ''
@@ -1450,6 +1567,12 @@ export default {
 			} catch (e) {
 				this.nickError = serverMessage(e, t('pulse', 'Joining failed.'))
 				if (this.isPaced && !e?.response) this.online = false
+				// Refused (name taken, or the switch changed meanwhile): new names to pick
+				// from, and the next poll fetches the whole state instead of a 204.
+				if (e?.response) {
+					if (this.generatedNames) this.rollNames()
+					this.version = ''
+				}
 			} finally {
 				this.submitSeq++
 				this.joining = false
@@ -1457,29 +1580,33 @@ export default {
 		},
 
 		// ── Code entry (join page) ──────────────────────────────────────────
+		// The i-th box in document order (refs in a v-for keep no order).
+		digitInput(i) {
+			return this.$el.querySelectorAll('.digits .digit')[i] || null
+		},
 		onDigit(i, e) {
 			const v = (e.target.value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(-1)
 			e.target.value = v
-			this.$set(this.digits, i, v)
+			this.digits[i] = v
 			this.entryError = ''
 			if (v && i < 5) {
-				this.$refs.digits[i + 1].focus()
+				this.digitInput(i + 1).focus()
 			}
 			// §4.8: NO auto-submit after the 6th character — "Join" is the one action.
 		},
 		onDelete(i, e) {
 			if (this.digits[i] === '' && i > 0) {
 				e.preventDefault()
-				this.$set(this.digits, i - 1, '')
-				this.$refs.digits[i - 1].focus()
+				this.digits[i - 1] = ''
+				this.digitInput(i - 1).focus()
 			}
 		},
 		onPaste(e) {
 			e.preventDefault()
 			const chars = (e.clipboardData.getData('text') || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6).split('')
-			for (let i = 0; i < 6; i++) this.$set(this.digits, i, chars[i] || '')
+			for (let i = 0; i < 6; i++) this.digits[i] = chars[i] || ''
 			const next = Math.min(chars.length, 5)
-			this.$nextTick(() => { if (this.$refs.digits[next]) this.$refs.digits[next].focus() })
+			this.$nextTick(() => { const el = this.digitInput(next); if (el) el.focus() })
 			// §4.8: do not submit automatically after pasting either — focus on "Join".
 		},
 		async go() {
@@ -1573,6 +1700,16 @@ export default {
 }
 
 .center { text-align: center; padding-top: 12vh; }
+/* Slide on the phone: the call to look up is the big line, the heading only says which slide. */
+.slide-wait { padding-left: 16px; padding-right: 16px; }
+/* Self-paced slide card: heading and text keep their line breaks and break anywhere. */
+.pace-slide .slide-heading { white-space: pre-line; overflow-wrap: anywhere; }
+.pace-slide .slide-text { margin: 0 0 12px; font-size: 17px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
+/* The image fills its fixed box and keeps its proportions: a tall portrait shows whole, narrow, not cropped. */
+.pace-slide .h-img { display: block; height: 32svh; }
+.pace-slide .h-img img { width: 100%; height: 100%; object-fit: contain; }
+.slide-watch { font-size: 26px; font-weight: 800; margin: 0 0 12px; }
+.slide-wait .slide-q { font-size: 16px; font-weight: 600; color: var(--pulse-text-2); overflow-wrap: anywhere; white-space: pre-line; }
 .muted { color: var(--pulse-text-2); }
 .you { font-weight: 700; margin: 0 0 20px; }
 
@@ -1635,6 +1772,20 @@ export default {
 }
 .nick-input:focus { outline: none; border-color: var(--pulse-primary); }
 .nick .submit { width: 100%; }
+.nick-choices { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.nick-choice {
+	display: flex; align-items: center; justify-content: center; gap: 8px;
+	min-height: 52px; width: 100%; padding: 10px 14px; box-sizing: border-box;
+	border: 2px solid var(--pulse-border); border-radius: var(--pulse-r-el);
+	background: var(--pulse-bg); color: var(--pulse-text);
+	font: inherit; font-size: var(--t-body); font-weight: 600; cursor: pointer;
+	overflow-wrap: break-word; text-align: center;
+}
+.nick-choice.is-picked { border-color: var(--pulse-primary); background: var(--pulse-primary-soft); color: var(--pulse-text); }
+.nick-choice:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; }
+.nick-choice-name { min-width: 0; }
+.nick-choice-ico { flex: none; }
+.nick-roll { align-self: center; min-height: 44px; }
 
 /* Room name below the code — tells the person where they have landed. */
 .room-title { font-size: 17px; font-weight: 700; line-height: 1.3; margin: 2px 0 6px; overflow-wrap: anywhere; }
@@ -1662,6 +1813,18 @@ export default {
 .practice-chip { margin: 0 0 14px; }
 .ai-notice { display: flex; align-items: center; gap: 0.4em; margin: 0 0 12px; padding: 6px 10px; border-radius: var(--pulse-r-el); background: var(--pulse-primary-soft); color: var(--pulse-text); font-size: 0.85em; }
 
+/* Tabs of a moderated room: the running question | audience questions */
+.qa-tabs { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: var(--pulse-r-pill); background: var(--pulse-fill); }
+.qa-tab {
+	flex: 1 1 0; min-width: 0; min-height: 44px; position: relative;
+	border: 0; border-radius: var(--pulse-r-pill); background: transparent; color: var(--pulse-text-2);
+	font: inherit; font-weight: 700; cursor: pointer;
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.qa-tab.is-on { background: var(--pulse-bg); color: var(--pulse-text); box-shadow: var(--pulse-shadow-card); }
+.qa-tab:focus-visible { outline: 2px solid var(--pulse-primary); outline-offset: 2px; }
+.qa-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--pulse-primary); vertical-align: middle; }
+
 /* Countdown */
 .timer { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
 .timer-track { flex: 1; height: 12px; border-radius: var(--pulse-r-pill); background: var(--pulse-fill); overflow: hidden; }
@@ -1678,6 +1841,8 @@ export default {
 .verdict-mark { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; color: #fff; }
 .verdict.is-ok .verdict-mark { background: var(--pulse-success); }
 .verdict.is-no .verdict-mark { background: var(--pulse-error); }
+.verdict.is-part .verdict-mark { background: var(--pulse-warning-soft); color: var(--pulse-warning); border: 2px solid var(--pulse-warning); }
+.verdict-text { overflow-wrap: anywhere; text-align: center; }
 .verdict-text { font-size: var(--t-h2); font-weight: 800; }
 .verdict.is-ok .verdict-text { color: var(--pulse-success); }
 .verdict.is-no .verdict-text { color: var(--pulse-error); }
@@ -1882,6 +2047,7 @@ export default {
 .band { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px; border-radius: var(--pulse-r-el); font-weight: 700; }
 .band.is-ok { background: var(--pulse-success-soft); color: var(--pulse-success); }
 .band.is-mut { background: var(--pulse-fill); color: var(--pulse-text-2); }
+.band.is-part { background: var(--pulse-warning-soft); color: var(--pulse-warning); flex-wrap: wrap; }
 
 .fix-bar {
 	position: relative; overflow: hidden;

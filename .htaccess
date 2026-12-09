@@ -11,7 +11,8 @@
 # mod_alias on purpose: a RewriteEngine here would replace Nextcloud's own
 # rewrite rules for every request below apps/pulse/.
 <IfModule mod_alias.c>
-	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/(?:\.git|node_modules|dev|build|tests|src|tools|docs)(?:/|$)"
+	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/(?:\.git|node_modules|dev|build|tests|src|tools|docs|factory|screenshots|office-addin/traefik)(?:/|$)"
 	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/_[^/]*\.php(?:/|$)"
-	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/(?:package(?:-lock)?\.json|webpack\.config\.js|\.[^/]+)$"
+	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/(?:package(?:-lock)?\.json|webpack\.config\.js|phpunit\.xml|factory\.json|\.[^/]+)$"
+	RedirectMatch 404 "^/(?:[^/]+/)*?pulse/js/[^/]+\.map$"
 </IfModule>

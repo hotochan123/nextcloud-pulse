@@ -37,9 +37,10 @@ class PollParamsTest extends TestCase {
     /**
      * Keys that do NOT come from an HTTP request: they are created
      * app-internally when duplicating/importing a deck — or are output
-     * of the owner view (`window`: self-paced window, roomView).
+     * of the owner view (`window`: self-paced window, roomView; the edit stamp
+     * `version`, `updatedBy`, `updatedAt` of ownerPoll).
      */
-    private const INTERNAL = ['answerKey', 'correctOption', 'polls', 'window'];
+    private const INTERNAL = ['answerKey', 'correctOption', 'polls', 'window', 'version', 'updatedBy', 'updatedAt'];
 
     /** Fields DeckService is known to read; the regex must keep finding them. */
     private const KNOWN = ['options', 'pairs', 'question', 'timeLimit'];
@@ -69,9 +70,10 @@ class PollParamsTest extends TestCase {
 
         $request = $this->createMock(IRequest::class);
         // Every field returns its own name — so the result shows
-        // whether the matching parameter was really read.
+        // whether the matching parameter was really read. The edit stamp's
+        // `version` is not a question field: left out, the save goes through.
         $request->method('getParam')->willReturnCallback(
-            static fn (string $key, $default = null): string => 'value:' . $key
+            static fn (string $key, $default = null): ?string => $key === 'version' ? null : 'value:' . $key
         );
 
         $room = new Room();
@@ -82,7 +84,8 @@ class PollParamsTest extends TestCase {
         $deckService = $this->createMock(DeckService::class);
         $deckService->method($method === 'addPoll' ? 'addPoll' : 'updatePoll')
             ->willReturnCallback(function (...$args) use (&$captured) {
-                $captured = end($args);
+                // the question fields: the one array among the arguments (room, id, fields, uid, version)
+                $captured = current(array_filter($args, 'is_array'));
                 return new \OCA\Pulse\Db\Poll();
             });
         $deckService->method('ownerPoll')->willReturn([]);

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\Pulse\Tests\Unit;
 
+use OCA\Pulse\Db\Progress;
 use OCA\Pulse\Db\Room;
 use OCA\Pulse\Service\PaceService;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -52,6 +53,39 @@ class PaceOrderTest extends TestCase {
 
     public function testUnknownQuestionGivesNothing(): void {
         $this->assertNull(PaceService::nextAfter($this->room('[12,15,13]'), 99));
+    }
+
+    public function testSlidesAreStepsOfTheWayButNoQuestions(): void {
+        $room = $this->room('[-20,12,-21,13,-22]');
+        $this->assertSame([12, 13], PaceService::order($room));
+        $this->assertSame(['pollId' => 20, 'seq' => 0], PaceService::nextAfter($room, 0));
+        $this->assertSame(['pollId' => 21, 'seq' => 2], PaceService::nextAfter($room, 12));
+        $this->assertSame(['pollId' => 13, 'seq' => 3], PaceService::nextAfter($room, 21));
+        $this->assertSame(['pollId' => 22, 'seq' => 4], PaceService::nextAfter($room, 13));
+        $this->assertNull(PaceService::nextAfter($room, 22));
+    }
+
+    public function testAnIdTwiceCountsOnceAtItsFirstPlace(): void {
+        $this->assertSame([['pollId' => 12, 'slide' => false], ['pollId' => 13, 'slide' => true]], PaceService::entries($this->room('[12,-13,-12,13]')));
+    }
+
+    public function testQuestionNumberCountsSlidesAsTheQuestionAfterThem(): void {
+        $entries = PaceService::entries($this->room('[-20,12,-21,13,-22]'));
+        $this->assertSame(1, PaceService::questionNumber($this->seqRow(0), $entries)); // slide before question 1
+        $this->assertSame(1, PaceService::questionNumber($this->seqRow(1), $entries)); // question 12
+        $this->assertSame(2, PaceService::questionNumber($this->seqRow(2), $entries)); // slide before question 2
+        $this->assertSame(2, PaceService::questionNumber($this->seqRow(3), $entries)); // question 13
+        $this->assertSame(2, PaceService::questionNumber($this->seqRow(4), $entries)); // trailing slide: at most n
+        $this->assertSame(0, PaceService::questionNumber(null, $entries));
+        // A room opened before slides joined the order: seq = question index, as before.
+        $old = PaceService::entries($this->room('[12,15,13]'));
+        $this->assertSame(3, PaceService::questionNumber($this->seqRow(2), $old));
+    }
+
+    private function seqRow(int $seq): Progress {
+        $row = new Progress();
+        $row->setSeq($seq);
+        return $row;
     }
 
     public function testInDraftThereIsNoFirstQuestion(): void {

@@ -65,6 +65,20 @@ class EmbedShellTest extends TestCase {
         $this->assertSame(3, substr_count($this->js, 'renderIframe('));
     }
 
+    public function testOfficeJsLoadsOnlyWhenTheServerAllowsIt(): void {
+        // Signed in to Nextcloud => data-office="0" => no third-party script (EmbedOfficeTest).
+        $gate = strpos($this->js, "if (!root || root.getAttribute('data-office') !== '1') {");
+        $load = strpos($this->js, 'office.js\';');
+        $this->assertNotFalse($gate);
+        $this->assertNotFalse($load);
+        $this->assertLessThan($load, $gate);
+        $this->assertSame(1, substr_count($this->js, "createElement('script')"));
+        $this->assertMatchesRegularExpression(
+            "~^if \(!root \|\| root\.getAttribute\('data-office'\) !== '1'\) \{\s*bootOnce\(\);\s*return;\s*\}~",
+            substr($this->js, $gate, 120),
+        );
+    }
+
     /** Source of `function $name() { … }` up to its matching brace. */
     private function body(string $name): string {
         $at = strpos($this->js, 'function ' . $name . '(');

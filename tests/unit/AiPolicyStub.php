@@ -46,6 +46,9 @@ trait AiPolicyStub {
         $config->method('setUserValue')->willReturnCallback(function (string $u, string $a, string $key, mixed $v): void {
             $this->userValues[$u . '/' . $key] = (string)$v;
         });
+        $config->method('deleteUserValue')->willReturnCallback(function (string $u, string $a, string $key): void {
+            unset($this->userValues[$u . '/' . $key]);
+        });
         $time = $this->createMock(ITimeFactory::class);
         $time->method('getTime')->willReturnCallback(fn (): int => $this->policyNow);
         $l10n = $this->createMock(IL10N::class);
